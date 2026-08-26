@@ -1,0 +1,636 @@
+import sys
+import os
+import re
+from pathlib import Path
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import List, Dict, Optional, Tuple
+
+if sys.platform == "win32":
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+        sys.stderr.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
+
+import typer
+from rich.console import Console
+from rich.panel import Panel
+from rich.status import Status
+from rich.table import Table
+from rich.progress import (
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+    BarColumn,
+    TaskProgressColumn,
+    TimeRemainingColumn,
+    MofNCompleteColumn,
+)
+from InquirerPy import inquirer
+from InquirerPy.validator import PathValidator
+
+from spotidown import __version__, __author__, __github__
+from spotidown.updater import check_for_updates, open_release_page, RELEASES_URL
+from spotidown.spotify import SpotifyClient
+from spotidown.downloader import AudioDownloader
+from spotidown.tagger import AudioTagger
+from spotidown.search import MusicSearcher
+
+LOGO = """[bold green]
+ ███████╗██████╗  ██████╗ ████████╗██╗██████╗  ██████╗ ██╗    ██╗███╗   ██╗
+ ██╔════╝██╔══██╗██╔═══██╗╚══██╔══╝██║██╔══██╗██╔═══██╗██║    ██║████╗  ██║
+ ███████╗██████╔╝██║   ██║   ██║   ██║██║  ██║██║   ██║██║ █╗ ██║██╔██╗ ██║
+ ╚════██║██╔═══╝ ██║   ██║   ██║   ██║██║  ██║██║   ██║██║███╗██║██║╚██╗██║
+ ███████║██║     ╚██████╔╝   ██║   ██║██████╔╝╚██████╔╝╚███╔███╔╝██║ ╚████║
+ ╚══════╝╚═╝      ╚═════╝    ╚═╝   ╚═╝╚═════╝  ╚═════╝  ╚══╝╚══╝ ╚═╝  ╚═══╝[/bold green]"""
+
+app = typer.Typer(
+    help="🎵 SpotiDown - The ultimate Spotify & Music CLI downloader.",
+    no_args_is_help=False
+)
+console = Console()
+
+# Global default config in session
+CONFIG = {
+    "format": "mp3",
+    "sponsorblock": True,
+    "skip_existing": True,
+    "smart_folders": False,
+    "threads": 3,
+}
+
+def get_default_downloads() -> str:
+    """Returns the path to the user's Downloads folder."""
+    return str(Path.home() / "Downloads")
+
+def ask_download_directory() -> str:
+    """Prompts user to select download location."""
+    default_path = get_default_downloads()
+    use_default_path = inquirer.confirm(
+        message=f"Save to default Downloads folder? ({default_path})",
+        default=True
+    ).execute()
+    
+    if use_default_path:
+        return default_path
+    else:
+        return inquirer.filepath(
+            message="Enter download directory:",
+            default=os.getcwd(),
+            validate=PathValidator(is_dir=True, message="Must be a valid directory"),
+            only_directories=True,
+        ).execute()
+
+def process_single_track(
+    track_meta: Dict,
+    downloader: AudioDownloader,
+    tagger: AudioTagger
+) -> Tuple[bool, bool]:
+    """
+    Downloads and tags a single track.
+    Returns (success, is_skipped)
+    """
+    try:
+        download_path, is_skipped = downloader.search_and_download(track_meta)
+        if is_skipped:
+            return True, True
+        if download_path and os.path.exists(download_path):
+            tagger.tag_file(download_path, track_meta, fetch_lyrics=True)
+            return True, False
+    except Exception:
+        pass
+    return False, False
+
+def download_batch_parallel(
+    tracks: List[Dict],
+    output_dir: str,
+    audio_format: str = "mp3",
+    enable_sponsorblock: bool = True,
+    skip_existing: bool = True,
+    smart_folders: bool = False,
+    max_workers: int = 3
+):
+    """Downloads multiple tracks concurrently with a rich progress bar and skip detection."""
+    downloader = AudioDownloader(
+        output_dir=output_dir,
+        audio_format=audio_format,
+        enable_sponsorblock=enable_sponsorblock,
+        skip_existing=skip_existing,
+        smart_folders=smart_folders
+    )
+    tagger = AudioTagger()
+    
+    skipped_count = 0
+    downloaded_count = 0
+    failed_count = 0
+    
+    console.print(f"[cyan]⚡ Starting turbo-download ({len(tracks)} tracks, {max_workers} threads, [{audio_format.upper()} format])...[/cyan]")
+    
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(bar_width=None, complete_style="green", finished_style="bold green"),
+        MofNCompleteColumn(),
+        TaskProgressColumn(),
+        TimeRemainingColumn(),
+        console=console,
+    ) as progress:
+        main_task = progress.add_task("[bold cyan]Downloading collection...", total=len(tracks))
+        
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_track = {
+                executor.submit(process_single_track, t, downloader, tagger): t
+                for t in tracks
+            }
+            
+            for future in as_completed(future_to_track):
+                track = future_to_track[future]
+                try:
+                    success, is_skipped = future.result()
+                    if is_skipped:
+                        skipped_count += 1
+                    elif success:
+                        downloaded_count += 1
+                    else:
+                        failed_count += 1
+                        console.print(f"[yellow]⚠️ Failed to download: {track.get('name')}[/yellow]")
+                except Exception as e:
+                    failed_count += 1
+                    console.print(f"[red]❌ Error on {track.get('name')}: {e}[/red]")
+                finally:
+                    progress.advance(main_task)
+
+    stats_msg = f"[bold green]Done![/bold green] Downloaded: [green]{downloaded_count}[/green]"
+    if skipped_count > 0:
+        stats_msg += f" | Skipped (already exist): [cyan]{skipped_count}[/cyan]"
+    if failed_count > 0:
+        stats_msg += f" | Failed: [red]{failed_count}[/red]"
+        
+    console.print(Panel.fit(
+        f"{stats_msg}\n📁 Location: [yellow]{output_dir}[/yellow]",
+        border_style="green"
+    ))
+
+# -----------------------------------------------------------------------------
+# DIRECT CLI COMMANDS
+# -----------------------------------------------------------------------------
+
+@app.command("download")
+def download_cli(
+    target: str = typer.Argument(..., help="Spotify URL or song name to search"),
+    format: str = typer.Option("mp3", "--format", "-f", help="Audio format: mp3, flac, m4a, opus"),
+    output: Optional[str] = typer.Option(None, "--output", "-o", help="Target output folder"),
+    sponsorblock: bool = typer.Option(True, help="Enable SponsorBlock (cut non-music audio)"),
+    skip_existing: bool = typer.Option(True, help="Skip already downloaded files"),
+    smart_folders: bool = typer.Option(False, help="Organize into Artist/Album folders"),
+    threads: int = typer.Option(3, "--threads", "-t", help="Parallel download threads"),
+):
+    """Directly download a track, album, playlist, artist or search query from the command line."""
+    output_dir = output or get_default_downloads()
+    
+    # Check if target is a Spotify URL
+    if "spotify.com" in target:
+        with Status("[cyan]Fetching Spotify metadata...", spinner="dots", console=console):
+            client = SpotifyClient()
+            metadata = client.get_metadata(target)
+            
+        item_type = metadata["type"]
+        if item_type == "track":
+            tracks_to_download = [metadata]
+        else:
+            item_type_str = item_type.capitalize()
+            tracks_to_download = metadata.get("tracks", [])
+            # Only append album directory if NOT using smart folders to avoid duplicate nesting
+            if not smart_folders:
+                safe_dir_name = "".join(c for c in metadata['name'] if c.isalnum() or c in " -_().,&")
+                output_dir = os.path.join(output_dir, safe_dir_name)
+            os.makedirs(output_dir, exist_ok=True)
+            console.print(f"[bold white]{item_type_str}: {metadata['name']}[/bold white] 💿 ({len(tracks_to_download)} tracks)")
+    else:
+        # Search query
+        with Status(f"[cyan]Searching for '{target}'...", spinner="dots", console=console):
+            searcher = MusicSearcher()
+            results = searcher.search(target, limit=1)
+        if not results:
+            console.print(f"[red]❌ Track not found: '{target}'[/red]")
+            raise typer.Exit(1)
+        tracks_to_download = [results[0]]
+
+    if len(tracks_to_download) == 1:
+        track = tracks_to_download[0]
+        with Status(f"[cyan]Downloading '{track['name']}' [{format.upper()}]...", spinner="bouncingBar", console=console):
+            downloader = AudioDownloader(
+                output_dir=output_dir,
+                audio_format=format,
+                enable_sponsorblock=sponsorblock,
+                skip_existing=skip_existing,
+                smart_folders=smart_folders
+            )
+            tagger = AudioTagger()
+            success, is_skipped = process_single_track(track, downloader, tagger)
+
+        if is_skipped:
+            console.print(f"[yellow]⏩ Track '{track['name']}' already exists. Skipped![/yellow]")
+        elif success:
+            console.print(Panel.fit(f"[bold green]✅ Downloaded successfully![/bold green]\n📁 Saved to: [yellow]{output_dir}[/yellow]", border_style="green"))
+        else:
+            console.print(f"[red]❌ Download failed for: {track['name']}[/red]")
+    else:
+        download_batch_parallel(
+            tracks=tracks_to_download,
+            output_dir=output_dir,
+            audio_format=format,
+            enable_sponsorblock=sponsorblock,
+            skip_existing=skip_existing,
+            smart_folders=smart_folders,
+            max_workers=threads
+        )
+
+@app.command("search")
+def search_cli(query: str = typer.Argument(..., help="Search query for songs")):
+    """Search for songs and display results with metadata."""
+    with Status(f"[cyan]Searching for '{query}'...", spinner="dots", console=console):
+        searcher = MusicSearcher()
+        results = searcher.search(query, limit=10)
+    
+    if not results:
+        console.print(f"[red]No results found for '{query}'.[/red]")
+        return
+        
+    table = Table(title=f"Search Results for: {query}", border_style="cyan")
+    table.add_column("#", style="dim")
+    table.add_column("Title", style="bold white")
+    table.add_column("Artist", style="green")
+    table.add_column("Album", style="yellow")
+    table.add_column("Year", style="magenta")
+    
+    for idx, item in enumerate(results, 1):
+        artists = ", ".join(item.get("artists", []))
+        table.add_row(str(idx), item.get("name"), artists, item.get("album") or "-", str(item.get("release_date") or "-"))
+        
+    console.print(table)
+
+@app.command("bot")
+def bot_cli(
+    token: str = typer.Option(..., "--token", "-t", help="Telegram Bot Token"), 
+    output: Optional[str] = typer.Option(None, "--output", "-o", help="Folder to save bot downloads")
+):
+    """Start SpotiDown as a Telegram Bot server."""
+    from spotidown.bot import run_telegram_bot
+    out_dir = output or get_default_downloads()
+    run_telegram_bot(token, out_dir)
+
+@app.command("update")
+def update_cli():
+    """Check for updates from GitHub releases."""
+    with Status("[cyan]Checking for updates...", spinner="dots", console=console):
+        has_update, latest_version, release_url = check_for_updates(__version__)
+    
+    if has_update:
+        console.print(Panel.fit(
+            f"[bold green]🚀 New version available![/bold green]\n\n"
+            f"Current version: [yellow]v{__version__}[/yellow] → Latest: [bold green]v{latest_version}[/bold green]\n"
+            f"Download from: [cyan]{release_url}[/cyan]",
+            title="Update Available",
+            border_style="green"
+        ))
+        if inquirer.confirm("Would you like to open the release page in your browser?", default=True).execute():
+            open_release_page()
+    else:
+        console.print(f"[green]✅ You are using the latest version of SpotiDown (v{__version__})![/green]")
+
+# -----------------------------------------------------------------------------
+# INTERACTIVE MODE
+# -----------------------------------------------------------------------------
+
+@app.command("interactive", hidden=True)
+def interactive():
+    """Start the interactive mode for downloading tracks."""
+    console.clear()
+    console.print(LOGO)
+    
+    # Animated check for updates & system initialization
+    has_update = False
+    latest_version = None
+    release_url = None
+    
+    with Status("[bold cyan]✨ Checking for updates & initializing SpotiDown engine...", spinner="dots12", console=console):
+        time.sleep(0.5)
+        try:
+            has_update, latest_version, release_url = check_for_updates(__version__)
+        except Exception:
+            pass
+
+    if has_update:
+        console.print(Panel.fit(
+            f"[bold yellow]🚀 New update available: v{latest_version}![/bold yellow] (Current: v{__version__})\n"
+            f"🔗 Download: [cyan]{release_url}[/cyan]",
+            title="Update Notification",
+            border_style="yellow"
+        ))
+    else:
+        console.print(f"[bold green]✔ SpotiDown v{__version__} is up to date![/bold green] [dim]• Created with ❤️ by [cyan]{__author__}[/cyan][/dim]\n")
+
+    console.print(Panel(
+        f"[bold white]🎵 SpotiDown - Ultimate Music & Spotify Downloader[/bold white]\n"
+        f"[dim]• High-Res Covers • Synced Lyrics (LRC) • Smart Folders • Lossless FLAC/MP3 • SponsorBlock • Telegram Bot[/dim]\n"
+        f"[dim cyan]GitHub: {__github__}[/dim cyan]",
+        border_style="green"
+    ))
+    
+    while True:
+        try:
+            format_display = CONFIG["format"].upper()
+            action = inquirer.select(
+                message="\nWhat would you like to do?",
+                choices=[
+                    "🔍 Search and download a track",
+                    "🔗 Download from URL (Track / Album / Artist / Playlist)",
+                    "🤖 Start Telegram Bot",
+                    f"⚙️ Settings [Current format: {format_display}]",
+                    "❌ Exit"
+                ],
+                pointer="> ",
+            ).execute()
+            
+            if action == "❌ Exit":
+                console.print("[dim]Goodbye! 👋[/dim]")
+                raise typer.Exit()
+
+            # -------------------------------------------------------------
+            # SETTINGS
+            # -------------------------------------------------------------
+            if action.startswith("⚙️ Settings"):
+                from spotidown.auth import SpotifyAuthenticator
+                auth = SpotifyAuthenticator()
+                auth_status = "Logged In" if auth.creds else "Not Logged In"
+                
+                setting_choice = inquirer.select(
+                    message="Settings options:",
+                    choices=[
+                        f"Change Audio Format (Current: {CONFIG['format'].upper()})",
+                        f"Toggle SponsorBlock (Current: {'ON' if CONFIG['sponsorblock'] else 'OFF'})",
+                        f"Toggle Smart Skip Existing (Current: {'ON' if CONFIG['skip_existing'] else 'OFF'})",
+                        f"Toggle Smart Folders (Current: {'ON' if CONFIG['smart_folders'] else 'OFF'})",
+                        f"🔐 Spotify Auth (Status: {auth_status})",
+                        "🔄 Check for Updates",
+                        "ℹ️ About SpotiDown",
+                        "⬅️ Back"
+                    ]
+                ).execute()
+                
+                if setting_choice.startswith("Change Audio Format"):
+                    new_fmt = inquirer.select(
+                        message="Select default audio format:",
+                        choices=[
+                            "MP3 (320 kbps - universal)",
+                            "FLAC (Lossless audio)",
+                            "M4A (AAC - Apple Music / iPhone)",
+                            "OPUS (High efficiency)"
+                        ]
+                    ).execute()
+                    if "MP3" in new_fmt:
+                        CONFIG["format"] = "mp3"
+                    elif "FLAC" in new_fmt:
+                        CONFIG["format"] = "flac"
+                    elif "M4A" in new_fmt:
+                        CONFIG["format"] = "m4a"
+                    elif "OPUS" in new_fmt:
+                        CONFIG["format"] = "opus"
+                    console.print(f"[green]✅ Format changed to: {CONFIG['format'].upper()}[/green]")
+                elif setting_choice.startswith("Toggle SponsorBlock"):
+                    CONFIG["sponsorblock"] = not CONFIG["sponsorblock"]
+                    console.print(f"[green]✅ SponsorBlock is now: {'ON' if CONFIG['sponsorblock'] else 'OFF'}[/green]")
+                elif setting_choice.startswith("Toggle Smart Skip"):
+                    CONFIG["skip_existing"] = not CONFIG["skip_existing"]
+                    console.print(f"[green]✅ Smart Skip Existing is now: {'ON' if CONFIG['skip_existing'] else 'OFF'}[/green]")
+                elif setting_choice.startswith("Toggle Smart Folders"):
+                    CONFIG["smart_folders"] = not CONFIG["smart_folders"]
+                    console.print(f"[green]✅ Smart Folders is now: {'ON' if CONFIG['smart_folders'] else 'OFF'}[/green]")
+                elif setting_choice.startswith("🔐 Spotify Auth"):
+                    if auth.creds:
+                        if inquirer.confirm("You are already logged in. Do you want to logout?", default=False).execute():
+                            auth.logout()
+                            console.print("[green]✅ Successfully logged out.[/green]")
+                    else:
+                        console.print(Panel.fit(
+                            "[bold white]To download private playlists and liked songs, you need a free Spotify Developer App.[/bold white]\n"
+                            "1. Go to [cyan]https://developer.spotify.com/dashboard[/cyan]\n"
+                            "2. Create an App, set Redirect URI to [yellow]http://localhost:8080[/yellow]\n"
+                            "3. Copy your Client ID and Client Secret.",
+                            border_style="blue"
+                        ))
+                        client_id = inquirer.text(message="Enter Client ID:").execute()
+                        client_secret = inquirer.text(message="Enter Client Secret:").execute()
+                        if client_id and client_secret:
+                            auth.save_credentials(client_id.strip(), client_secret.strip())
+                            console.print("[green]✅ Credentials saved! Now when you download, you will be authenticated.[/green]")
+                elif setting_choice.startswith("🔄 Check for Updates"):
+                    with Status("[cyan]Checking for updates...", spinner="dots", console=console):
+                        has_update, latest_version, release_url = check_for_updates(__version__)
+                    if has_update:
+                        console.print(Panel.fit(
+                            f"[bold green]🚀 New version available: v{latest_version}[/bold green] (Current: v{__version__})\n"
+                            f"Download from: [cyan]{release_url}[/cyan]",
+                            title="Update Available",
+                            border_style="green"
+                        ))
+                        if inquirer.confirm("Open release page in browser?", default=True).execute():
+                            open_release_page()
+                    else:
+                        console.print(f"[green]✅ You are using the latest version (v{__version__})![/green]")
+                elif setting_choice.startswith("ℹ️ About SpotiDown"):
+                    console.print(Panel.fit(
+                        f"[bold green]🎵 SpotiDown[/bold green] v{__version__}\n\n"
+                        f"👤 [bold]Author:[/bold] {__author__}\n"
+                        f"🔗 [bold]GitHub:[/bold] [cyan]{__github__}[/cyan]\n"
+                        f"📄 [bold]License:[/bold] MIT License\n\n"
+                        f"[dim]The ultimate music & Spotify CLI downloader.[/dim]",
+                        title="About SpotiDown",
+                        border_style="green"
+                    ))
+                continue
+
+            # -------------------------------------------------------------
+            # 0. START TELEGRAM BOT
+            # -------------------------------------------------------------
+            if action == "🤖 Start Telegram Bot":
+                console.print(Panel.fit(
+                    "You need a Telegram Bot Token from [cyan]@BotFather[/cyan] on Telegram.",
+                    border_style="blue"
+                ))
+                bot_token = inquirer.text(message="Enter Bot Token:").execute()
+                if not bot_token or not bot_token.strip():
+                    continue
+                
+                output_dir = ask_download_directory()
+                
+                from spotidown.bot import run_telegram_bot
+                try:
+                    run_telegram_bot(bot_token.strip(), output_dir)
+                except KeyboardInterrupt:
+                    console.print("\n[yellow]Bot stopped.[/yellow]")
+                except Exception as e:
+                    console.print(f"[red]❌ Error running bot: {e}[/red]")
+                continue
+
+            # -------------------------------------------------------------
+            # 1. SEARCH & DOWNLOAD
+            # -------------------------------------------------------------
+            if action == "🔍 Search and download a track":
+                query = inquirer.text(message="Enter track name or artist:").execute()
+                if not query or not query.strip():
+                    continue
+
+                with Status(f"[cyan]Searching for '{query}'...", spinner="dots", console=console):
+                    searcher = MusicSearcher()
+                    results = searcher.search(query.strip(), limit=7)
+
+                if not results:
+                    console.print(f"[red]❌ No results found for '{query}'.[/red]")
+                    continue
+
+                choices = []
+                for item in results:
+                    artists = ", ".join(item.get("artists", []))
+                    album_info = f" ({item.get('album')})" if item.get("album") else ""
+                    year_info = f" [{item.get('release_date')}]" if item.get("release_date") else ""
+                    label = f"{artists} - {item.get('name')}{album_info}{year_info}"
+                    choices.append(label)
+                choices.append("⬅️ Back to Main Menu")
+
+                selected_label = inquirer.select(
+                    message="Select track to download:",
+                    choices=choices,
+                    pointer="> "
+                ).execute()
+
+                if selected_label == "⬅️ Back to Main Menu":
+                    continue
+
+                selected_idx = choices.index(selected_label)
+                selected_track = results[selected_idx]
+
+                output_dir = ask_download_directory()
+                console.print()
+
+                with Status(f"[cyan]Downloading '{selected_track['name']}' [{CONFIG['format'].upper()}]...", spinner="bouncingBar", console=console):
+                    downloader = AudioDownloader(
+                        output_dir=output_dir,
+                        audio_format=CONFIG["format"],
+                        enable_sponsorblock=CONFIG["sponsorblock"],
+                        skip_existing=CONFIG["skip_existing"],
+                        smart_folders=CONFIG["smart_folders"]
+                    )
+                    tagger = AudioTagger()
+                    success, is_skipped = process_single_track(selected_track, downloader, tagger)
+
+                if is_skipped:
+                    console.print(f"[yellow]⏩ Track '{selected_track['name']}' already exists. Skipped![/yellow]")
+                elif success:
+                    console.print(Panel.fit(
+                        f"[bold green]✅ Downloaded successfully![/bold green]\n"
+                        f"🎵 [bold white]{selected_track['name']}[/bold white]\n"
+                        f"📁 Saved to: [yellow]{output_dir}[/yellow]",
+                        border_style="green"
+                    ))
+                else:
+                    console.print(f"[red]❌ Failed to download '{selected_track['name']}'.[/red]")
+
+            # -------------------------------------------------------------
+            # 2. DOWNLOAD FROM URL
+            # -------------------------------------------------------------
+            elif action == "🔗 Download from URL (Track / Album / Artist / Playlist)":
+                url = inquirer.text(message="Enter Spotify URL:").execute()
+                if not url or not url.strip():
+                    continue
+
+                output_dir = ask_download_directory()
+                console.print()
+
+                with Status("[cyan]Fetching metadata from Spotify...", spinner="dots", console=console) as status:
+                    client = SpotifyClient()
+                    metadata = client.get_metadata(url.strip())
+                    
+                    item_type = metadata["type"]
+                    if item_type == "track":
+                        status.update(f"[green]Found Track:[/green] {metadata['artists'][0]} - {metadata['name']}")
+                        console.print(f"[bold white]{metadata['artists'][0]} - {metadata['name']}[/bold white] 📀")
+                        tracks_to_download = [metadata]
+                    else:
+                        item_type_str = item_type.capitalize()
+                        count = len(metadata.get('tracks', []))
+                        status.update(f"[green]Found {item_type_str}:[/green] {metadata['name']} ({count} tracks)")
+                        console.print(f"[bold white]{item_type_str}: {metadata['name']}[/bold white] 💿 ({count} tracks)")
+                        tracks_to_download = metadata.get('tracks', [])
+                        
+                        safe_dir_name = "".join(c for c in metadata['name'] if c.isalnum() or c in " -_().,&")
+                        output_dir = os.path.join(output_dir, safe_dir_name)
+                        os.makedirs(output_dir, exist_ok=True)
+
+                if len(tracks_to_download) == 1:
+                    with Status(f"[cyan]Downloading '{tracks_to_download[0]['name']}' [{CONFIG['format'].upper()}]...", spinner="bouncingBar", console=console):
+                        downloader = AudioDownloader(
+                            output_dir=output_dir,
+                            audio_format=CONFIG["format"],
+                            enable_sponsorblock=CONFIG["sponsorblock"],
+                            skip_existing=CONFIG["skip_existing"],
+                            smart_folders=CONFIG["smart_folders"]
+                        )
+                        tagger = AudioTagger()
+                        success, is_skipped = process_single_track(tracks_to_download[0], downloader, tagger)
+                    
+                    if is_skipped:
+                        console.print(f"[yellow]⏩ Track '{tracks_to_download[0]['name']}' already exists. Skipped![/yellow]")
+                    elif success:
+                        console.print(Panel.fit(
+                            f"[bold green]✅ Downloaded successfully![/bold green]\n"
+                            f"📁 Saved to: [yellow]{output_dir}[/yellow]",
+                            border_style="green"
+                        ))
+                    else:
+                        console.print(f"[red]❌ Failed to download '{tracks_to_download[0]['name']}'.[/red]")
+                else:
+                    download_batch_parallel(
+                        tracks=tracks_to_download,
+                        output_dir=output_dir,
+                        audio_format=CONFIG["format"],
+                        enable_sponsorblock=CONFIG["sponsorblock"],
+                        skip_existing=CONFIG["skip_existing"],
+                        smart_folders=CONFIG["smart_folders"],
+                        max_workers=CONFIG["threads"]
+                    )
+
+        except KeyboardInterrupt:
+            console.print("\n[dim]Goodbye! 👋[/dim]")
+            break
+        except typer.Exit:
+            break
+        except Exception as e:
+            console.print(f"\n[bold red]❌ Error:[/bold red] {e}")
+
+def version_callback(value: bool):
+    if value:
+        console.print(f"[bold green]SpotiDown[/bold green] v{__version__} by [cyan]{__author__}[/cyan]")
+        console.print(f"GitHub: [link={__github__}]{__github__}[/link]")
+        raise typer.Exit()
+
+@app.callback(invoke_without_command=True)
+def main(
+    ctx: typer.Context,
+    version: Optional[bool] = typer.Option(
+        None,
+        "--version",
+        "-v",
+        help="Show version and author information.",
+        callback=version_callback,
+        is_eager=True
+    )
+):
+    """
+    SpotiDown - Beautiful Spotify & Music downloader by ApvCode.
+    If no arguments are provided, it starts interactive mode.
+    """
+    if ctx.invoked_subcommand is None:
+        interactive()

@@ -1,0 +1,9 @@
+typer>=0.12.0
+rich>=13.8.0
+yt-dlp>=2026.8.19
+mutagen>=1.47.0
+requests>=2.31.0
+InquirerPy>=0.3.4
+imageio-ffmpeg>=0.5.1
+spotipy>=2.23.0
+pyTelegramBotAPI>=4.15.0
