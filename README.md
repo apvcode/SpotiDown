@@ -3,7 +3,7 @@
 # 🎵 SpotiDown
 
 **The Ultimate, Lightning-Fast Spotify & Music Downloader CLI.**  
-*Lossless Audio • Synced Lyrics (.lrc) • High-Res Covers • SponsorBlock • Smart Folders • Built-in Telegram Bot*
+*Lossless Audio • Smart Matcher • Synced Lyrics (.lrc) • High-Res Covers • SponsorBlock • Smart Folders • Library Upgrader • Built-in Telegram Bot*
 
 [![GitHub Release](https://img.shields.io/github/v/release/apvcode/SpotiDown?color=2ecc71&style=for-the-badge&logo=github)](https://github.com/apvcode/SpotiDown/releases)
 [![Python Version](https://img.shields.io/badge/python-3.10%2B-3498db.svg?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
@@ -35,6 +35,8 @@
 | :--- | :---: | :---: |
 | **Zero-Config (No API Keys required)** | ✅ Yes | ❌ Requires complex Spotify App setup |
 | **Standalone Windows `.exe`** | ✅ Bundled FFmpeg | ❌ Requires manual Python & FFmpeg install |
+| **🎯 Smart Audio Matcher (Anti-Cover / Anti-Remix)** | ✅ Duration & Topic Match | ❌ Blind 1st result |
+| **🩺 Library Quality Upgrader (Auto-Fix Old Files)** | ✅ 1-Click Repair | ❌ No |
 | **Synced Karaoke Lyrics (`.lrc`)** | ✅ Embedded & Exported | ❌ Plain text or none |
 | **SponsorBlock (Cut non-music video filler)** | ✅ Automatic | ❌ No |
 | **Built-in Telegram Bot Server** | ✅ 1-Click Launch | ❌ No |
@@ -50,6 +52,8 @@
 
 * 🔍 **Interactive CLI Search:** Type any song name or artist and pick from formatted live search results.
 * 🔗 **Full Spotify Ecosystem Support:** Works with single tracks, full studio albums, playlists (1000+ songs), and artist discographies.
+* 🎯 **Smart Audio Matcher:** Never downloads wrong tracks or covers! Uses exact duration delta matching, Topic channel priority, and keyword filtering to pinpoint the official studio version.
+* 🩺 **Music Library Doctor & Upgrader:** Scan your local music folder. SpotiDown analyzes each audio file's bitrate and automatically upgrades low-quality tracks (e.g. 128 kbps) to 320 kbps MP3 or Lossless FLAC with HD covers & lyrics!
 * 🤖 **Turnkey Telegram Bot:** Launch your own music server with `python main.py bot --token YOUR_TOKEN`. Send Spotify links on Telegram and receive high-bitrate audio files directly in chat.
 * 🎚️ **Audiophile Quality:** Download in `MP3 (320 kbps CBR)`, `FLAC (Lossless)`, `M4A (AAC / Apple Music)`, or `OPUS`.
 * 📂 **Smart Folders:** Automatically organizes your music library into neat folders: `Music / Artist / Album / Track.mp3`.
@@ -110,6 +114,7 @@ SpotiDown.exe
 Interactive options include:
 * 🔍 **Search and download a track**
 * 🔗 **Download from URL (Track / Album / Artist / Playlist)**
+* 🩺 **Upgrade Local Music Library (Auto-Replace Low Quality)**
 * 🤖 **Start Telegram Bot**
 * ⚙️ **Settings:** Change formats (`MP3`, `FLAC`, `M4A`, `OPUS`), toggle SponsorBlock, Smart Folders, Spotify Auth, Update check.
 
@@ -123,6 +128,9 @@ python main.py download "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"
 
 # Download an entire album in FLAC with Smart Folders
 python main.py download "https://open.spotify.com/album/41MnTivkwTO3UUJ8DrqEJJ" --format flac --smart-folders
+
+# Upgrade an existing music folder to 320kbps MP3 / FLAC
+python main.py upgrade "C:\MyMusic" --format flac --backup
 
 # Download by song title directly (without link)
 python main.py download "Daft Punk Get Lucky" --format m4a
@@ -187,6 +195,8 @@ Distributed under the [MIT License](LICENSE).
 | :--- | :---: | :---: |
 | **Без ключей API (Zero-Config)** | ✅ Да, работает сразу | ❌ Нужна сложная настройка Spotify App |
 | **Готовый `.exe` для Windows** | ✅ Вшит FFmpeg | ❌ Нужно вручную ставить Python и FFmpeg |
+| **🎯 Умный поиск треков (Защита от каверов/ремиксов)** | ✅ Сверка длины и каналов | ❌ Слепо качает 1-й попавшийся |
+| **🩺 Апгрейдер качества библиотеки (Лекарь музыки)** | ✅ Восстановление в 1 клик | ❌ Нет |
 | **Синхронный текст караоке (`.lrc`)** | ✅ Вшивается в тег + файл | ❌ Обычный текст или отсутствует |
 | **SponsorBlock (Вырезание пауз клипа)** | ✅ Автоматически | ❌ Нет |
 | **Встроенный сервер Telegram-бота** | ✅ Запуск в 1 клик | ❌ Нет |
@@ -202,6 +212,8 @@ Distributed under the [MIT License](LICENSE).
 
 * 🔍 **Интерактивный поиск:** Введите название песни или артиста прямо в терминале и выбирайте из красивого списка результатов.
 * 🔗 **Полная поддержка Spotify:** Скачивание одиночных треков, целых альбомов, огромных плейлистов и дискографий исполнителей.
+* 🎯 **Умный алгоритм совпадений (Smart Matcher):** Больше никаких скачиваний не тех треков или каверов! Программа сверяет хронометраж до секунды, отдает приоритет официальным Topic Channels и банит сторонние ремиксы и караоке.
+* 🩺 **Апгрейдер и лекарь вашей библиотеки:** Укажите папку со старой музыкой. SpotiDown просканирует битрейт каждого файла и автоматически заменит низкокачественные треки (128 kbps) на чистый 320 kbps MP3 или Lossless FLAC с HD-обложками и текстами караоке!
 * 🤖 **Встроенный Telegram-бот:** Превратите ваш компьютер в личный музыкальный сервер одной командой `python main.py bot --token ВАШ_ТОКЕН`. Отправляйте боту ссылки на треки в Telegram и получайте готовые MP3 прямо в чат!
 * 🎚️ **Студийное качество звука:** Выбор форматов `MP3 (320 kbps CBR)`, `FLAC (Lossless)`, `M4A (AAC / Apple Music)` и `OPUS`.
 * 📂 **Умные папки:** Автоматически сортирует музыку по структуре: `Загрузки / Исполнитель / Название Альбома / 01 - Трек.mp3`.
@@ -269,6 +281,9 @@ python main.py download "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"
 
 # Скачать альбом целиком в Lossless FLAC с авто-раскладкой по папкам
 python main.py download "https://open.spotify.com/album/41MnTivkwTO3UUJ8DrqEJJ" --format flac --smart-folders
+
+# Апгрейд старой папки с музыкой до FLAC/320kbps с бэкапом
+python main.py upgrade "C:\МояМузыка" --format flac --backup
 
 # Скачать песню по названию (без ссылки)
 python main.py download "Oliver Tree Life Goes On" --format m4a

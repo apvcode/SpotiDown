@@ -1,7 +1,8 @@
-import os
+﻿import os
 import yt_dlp
 from typing import Dict, Optional, Tuple
 from imageio_ffmpeg import get_ffmpeg_exe
+from spotidown.matcher import SmartAudioMatcher
 
 class AudioDownloader:
     def __init__(
@@ -17,6 +18,7 @@ class AudioDownloader:
         self.enable_sponsorblock = enable_sponsorblock
         self.skip_existing = skip_existing
         self.smart_folders = smart_folders
+        self.matcher = SmartAudioMatcher()
         if not os.path.exists(output_dir):
             os.makedirs(output_dir, exist_ok=True)
 
@@ -29,7 +31,6 @@ class AudioDownloader:
         
         if self.smart_folders:
             safe_album = "".join(c for c in metadata.get("album", "Singles") if c.isalnum() or c in " -_().,&").strip()
-            # If the current output_dir already ends with the album name (from cli.py), don't nest further
             if os.path.basename(self.output_dir) == safe_album:
                 target_dir = os.path.join(self.output_dir, safe_artists)
             else:
@@ -42,7 +43,7 @@ class AudioDownloader:
 
     def search_and_download(self, metadata: Dict) -> Tuple[Optional[str], bool]:
         """
-        Searches for the track on YouTube Music / YouTube using yt-dlp,
+        Uses SmartAudioMatcher to pinpoint the official studio version,
         removes SponsorBlock non-music sections, and downloads it in the desired format.
         
         Returns:
@@ -54,13 +55,11 @@ class AudioDownloader:
         if self.skip_existing and os.path.exists(target_path) and os.path.getsize(target_path) > 100000:
             return target_path, True
 
-        artists_str = ", ".join(metadata.get("artists", []))
-        search_query = f"{artists_str} - {metadata.get('name', '')} Audio"
-        query = f"ytsearch1:{search_query}"
+        # 2. Pinpoint best YouTube Music / Studio audio candidate
+        target_url = self.matcher.find_best_youtube_url(metadata)
         
         output_template = os.path.splitext(target_path)[0] + ".%(ext)s"
         
-        # Audio quality setting
         quality = '320' if self.audio_format == 'mp3' else None
         
         ydl_opts = {
@@ -81,17 +80,16 @@ class AudioDownloader:
         
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(query, download=True)
-                if 'entries' in info and len(info['entries']) > 0:
-                    if os.path.exists(target_path):
-                        return target_path, False
-                    
-                    # Fallback lookup in directory
-                    base = os.path.splitext(target_path)[0]
-                    for ext in [self.audio_format, 'mp3', 'm4a', 'flac', 'opus']:
-                        candidate = f"{base}.{ext}"
-                        if os.path.exists(candidate):
-                            return candidate, False
+                ydl.extract_info(target_url, download=True)
+                if os.path.exists(target_path):
+                    return target_path, False
+                
+                # Fallback lookup in directory
+                base = os.path.splitext(target_path)[0]
+                for ext in [self.audio_format, 'mp3', 'm4a', 'flac', 'opus']:
+                    candidate = f"{base}.{ext}"
+                    if os.path.exists(candidate):
+                        return candidate, False
         except Exception:
             pass
 

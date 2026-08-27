@@ -281,6 +281,28 @@ def bot_cli(
     out_dir = output or get_default_downloads()
     run_telegram_bot(token, out_dir)
 
+@app.command("upgrade")
+def upgrade_cli(
+    directory: str = typer.Argument(..., help="Path to music folder to scan and upgrade"),
+    format: str = typer.Option("mp3", "--format", "-f", help="Target audio format: mp3, flac, m4a, opus"),
+    min_bitrate: int = typer.Option(320, "--min-bitrate", "-b", help="Target minimum bitrate in kbps (default: 320)"),
+    backup: bool = typer.Option(True, "--backup/--no-backup", help="Backup original low quality files to _backup_low_quality"),
+    smart_folders: bool = typer.Option(False, "--smart-folders", help="Organize upgraded songs into Artist/Album folders"),
+    threads: int = typer.Option(3, "--threads", "-t", help="Parallel download threads"),
+    sponsorblock: bool = typer.Option(True, help="Enable SponsorBlock audio cleanup"),
+):
+    """Scan a local music folder and automatically upgrade low-quality tracks to 320kbps/FLAC with HD covers & lyrics."""
+    from spotidown.upgrader import run_library_upgrader
+    run_library_upgrader(
+        directory_path=directory,
+        target_format=format,
+        min_bitrate=min_bitrate,
+        backup=backup,
+        smart_folders=smart_folders,
+        threads=threads,
+        enable_sponsorblock=sponsorblock
+    )
+
 @app.command("update")
 def update_cli():
     """Check for updates from GitHub releases."""
@@ -347,6 +369,7 @@ def interactive():
                 choices=[
                     "🔍 Search and download a track",
                     "🔗 Download from URL (Track / Album / Artist / Playlist)",
+                    "🩺 Upgrade Local Music Library (Auto-Replace Low Quality)",
                     "🤖 Start Telegram Bot",
                     f"⚙️ Settings [Current format: {format_display}]",
                     "❌ Exit"
@@ -453,7 +476,47 @@ def interactive():
                 continue
 
             # -------------------------------------------------------------
-            # 0. START TELEGRAM BOT
+            # 0. UPGRADE LOCAL MUSIC LIBRARY
+            # -------------------------------------------------------------
+            if action.startswith("🩺 Upgrade Local Music Library"):
+                console.print(Panel.fit(
+                    "[bold white]Scan your music folder to automatically detect and upgrade low-quality tracks to 320kbps/FLAC with HD covers & lyrics.[/bold white]",
+                    border_style="blue"
+                ))
+                music_dir = inquirer.filepath(
+                    message="Enter or select music directory to scan:",
+                    default=os.getcwd(),
+                    validate=PathValidator(is_dir=True, message="Must be a valid directory"),
+                    only_directories=True,
+                ).execute()
+
+                if not music_dir:
+                    continue
+
+                do_backup = inquirer.confirm(
+                    message="Backup original low-quality files to '_backup_low_quality' folder?",
+                    default=True
+                ).execute()
+
+                from spotidown.upgrader import run_library_upgrader
+                try:
+                    run_library_upgrader(
+                        directory_path=music_dir,
+                        target_format=CONFIG["format"],
+                        min_bitrate=320,
+                        backup=do_backup,
+                        smart_folders=CONFIG["smart_folders"],
+                        threads=CONFIG["threads"],
+                        enable_sponsorblock=CONFIG["sponsorblock"]
+                    )
+                except KeyboardInterrupt:
+                    console.print("\n[yellow]Upgrade cancelled by user.[/yellow]")
+                except Exception as e:
+                    console.print(f"[red]❌ Error during upgrade: {e}[/red]")
+                continue
+
+            # -------------------------------------------------------------
+            # 1. START TELEGRAM BOT
             # -------------------------------------------------------------
             if action == "🤖 Start Telegram Bot":
                 console.print(Panel.fit(
