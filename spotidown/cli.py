@@ -33,7 +33,7 @@ from InquirerPy.validator import PathValidator
 from spotidown import __version__, __author__, __github__
 from spotidown.updater import check_for_updates, open_release_page, RELEASES_URL
 from spotidown.spotify import SpotifyClient
-from spotidown.downloader import AudioDownloader
+from spotidown.downloader import AudioDownloader, is_youtube_video_url
 from spotidown.tagger import AudioTagger
 from spotidown.search import MusicSearcher
 
@@ -101,6 +101,35 @@ def process_single_track(
     except Exception:
         pass
     return False, False
+
+
+def print_download_result(location: str, skipped: bool, title: Optional[str] = None) -> None:
+    """Show the same result panel for Spotify and YouTube downloads."""
+    track_line = f"🎵 [bold white]{title}[/bold white]\n" if title else ""
+    if skipped:
+        message = f"[bold yellow]⏩ Already downloaded — skipped[/bold yellow]\n{track_line}📁 Location: [yellow]{location}[/yellow]"
+        color = "yellow"
+    else:
+        message = f"[bold green]✅ Downloaded successfully![/bold green]\n{track_line}📁 Saved to: [yellow]{location}[/yellow]"
+        color = "green"
+    console.print(Panel.fit(message, border_style=color))
+
+
+def download_youtube_video(
+    url: str, output_dir: str, audio_format: str,
+    enable_sponsorblock: bool, skip_existing: bool, smart_folders: bool
+) -> None:
+    """Download one YouTube video's audio and report its actual output path."""
+    with Status(f"[cyan]Downloading YouTube audio [{audio_format.upper()}]...", spinner="bouncingBar", console=console):
+        downloader = AudioDownloader(
+            output_dir=output_dir,
+            audio_format=audio_format,
+            enable_sponsorblock=enable_sponsorblock,
+            skip_existing=skip_existing,
+            smart_folders=smart_folders,
+        )
+        path, skipped = downloader.download_youtube_url(url)
+    print_download_result(path, skipped)
 
 def download_batch_parallel(
     tracks: List[Dict],
@@ -178,7 +207,7 @@ def download_batch_parallel(
 
 @app.command("download")
 def download_cli(
-    target: str = typer.Argument(..., help="Spotify URL or song name to search"),
+    target: str = typer.Argument(..., help="Spotify/YouTube video URL or song name to search"),
     format: str = typer.Option("mp3", "--format", "-f", help="Audio format: mp3, flac, m4a, opus"),
     output: Optional[str] = typer.Option(None, "--output", "-o", help="Target output folder"),
     sponsorblock: bool = typer.Option(True, help="Enable SponsorBlock (cut non-music audio)"),
@@ -186,8 +215,12 @@ def download_cli(
     smart_folders: bool = typer.Option(False, help="Organize into Artist/Album folders"),
     threads: int = typer.Option(3, "--threads", "-t", help="Parallel download threads"),
 ):
-    """Directly download a track, album, playlist, artist or search query from the command line."""
+    """Download from a Spotify/YouTube URL or a song search query."""
     output_dir = output or get_default_downloads()
+
+    if is_youtube_video_url(target):
+        download_youtube_video(target, output_dir, format, sponsorblock, skip_existing, smart_folders)
+        return
     
     # Check if target is a Spotify URL
     if "spotify.com" in target:
@@ -231,9 +264,9 @@ def download_cli(
             success, is_skipped = process_single_track(track, downloader, tagger)
 
         if is_skipped:
-            console.print(f"[yellow]⏩ Track '{track['name']}' already exists. Skipped![/yellow]")
+            print_download_result(output_dir, skipped=True)
         elif success:
-            console.print(Panel.fit(f"[bold green]✅ Downloaded successfully![/bold green]\n📁 Saved to: [yellow]{output_dir}[/yellow]", border_style="green"))
+            print_download_result(output_dir, skipped=False)
         else:
             console.print(f"[red]❌ Download failed for: {track['name']}[/red]")
     else:
@@ -368,7 +401,7 @@ def interactive():
                 message="\nWhat would you like to do?",
                 choices=[
                     "🔍 Search and download a track",
-                    "🔗 Download from URL (Track / Album / Artist / Playlist)",
+                    "🔗 Download from Spotify or YouTube URL",
                     "🩺 Upgrade Local Music Library (Auto-Replace Low Quality)",
                     "🤖 Start Telegram Bot",
                     f"⚙️ Settings [Current format: {format_display}]",
@@ -590,27 +623,29 @@ def interactive():
                     success, is_skipped = process_single_track(selected_track, downloader, tagger)
 
                 if is_skipped:
-                    console.print(f"[yellow]⏩ Track '{selected_track['name']}' already exists. Skipped![/yellow]")
+                    print_download_result(output_dir, skipped=True, title=selected_track['name'])
                 elif success:
-                    console.print(Panel.fit(
-                        f"[bold green]✅ Downloaded successfully![/bold green]\n"
-                        f"🎵 [bold white]{selected_track['name']}[/bold white]\n"
-                        f"📁 Saved to: [yellow]{output_dir}[/yellow]",
-                        border_style="green"
-                    ))
+                    print_download_result(output_dir, skipped=False, title=selected_track['name'])
                 else:
                     console.print(f"[red]❌ Failed to download '{selected_track['name']}'.[/red]")
 
             # -------------------------------------------------------------
             # 2. DOWNLOAD FROM URL
             # -------------------------------------------------------------
-            elif action == "🔗 Download from URL (Track / Album / Artist / Playlist)":
-                url = inquirer.text(message="Enter Spotify URL:").execute()
+            elif action == "🔗 Download from Spotify or YouTube URL":
+                url = inquirer.text(message="Enter Spotify or YouTube video URL:").execute()
                 if not url or not url.strip():
                     continue
 
                 output_dir = ask_download_directory()
                 console.print()
+
+                if is_youtube_video_url(url.strip()):
+                    download_youtube_video(
+                        url.strip(), output_dir, CONFIG["format"],
+                        CONFIG["sponsorblock"], CONFIG["skip_existing"], CONFIG["smart_folders"]
+                    )
+                    continue
 
                 with Status("[cyan]Fetching metadata from Spotify...", spinner="dots", console=console) as status:
                     client = SpotifyClient()
@@ -645,13 +680,9 @@ def interactive():
                         success, is_skipped = process_single_track(tracks_to_download[0], downloader, tagger)
                     
                     if is_skipped:
-                        console.print(f"[yellow]⏩ Track '{tracks_to_download[0]['name']}' already exists. Skipped![/yellow]")
+                        print_download_result(output_dir, skipped=True)
                     elif success:
-                        console.print(Panel.fit(
-                            f"[bold green]✅ Downloaded successfully![/bold green]\n"
-                            f"📁 Saved to: [yellow]{output_dir}[/yellow]",
-                            border_style="green"
-                        ))
+                        print_download_result(output_dir, skipped=False)
                     else:
                         console.print(f"[red]❌ Failed to download '{tracks_to_download[0]['name']}'.[/red]")
                 else:

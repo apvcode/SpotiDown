@@ -113,7 +113,7 @@ SpotiDown.exe
 
 Interactive options include:
 * 🔍 **Search and download a track**
-* 🔗 **Download from URL (Track / Album / Artist / Playlist)**
+* 🔗 **Download from Spotify or YouTube URL** (Spotify track/album/artist/playlist or a single YouTube video)
 * 🩺 **Upgrade Local Music Library (Auto-Replace Low Quality)**
 * 🤖 **Start Telegram Bot**
 * ⚙️ **Settings:** Change formats (`MP3`, `FLAC`, `M4A`, `OPUS`), toggle SponsorBlock, Smart Folders, Spotify Auth, Update check.
@@ -125,6 +125,9 @@ Interactive options include:
 ```bash
 # Download a track in MP3
 python main.py download "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"
+
+# Save audio from a specific YouTube video in MP3
+python main.py download "https://youtu.be/20MeiEazZvQ?si=NhNrKV8Rt0FvJaQS"
 
 # Download an entire album in FLAC with Smart Folders
 python main.py download "https://open.spotify.com/album/41MnTivkwTO3UUJ8DrqEJJ" --format flac --smart-folders
@@ -278,6 +281,9 @@ SpotiDown.exe
 ```bash
 # Скачать трек в формате MP3
 python main.py download "https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"
+
+# Сохранить аудио из конкретного видео YouTube в MP3
+python main.py download "https://youtu.be/20MeiEazZvQ?si=NhNrKV8Rt0FvJaQS"
 
 # Скачать альбом целиком в Lossless FLAC с авто-раскладкой по папкам
 python main.py download "https://open.spotify.com/album/41MnTivkwTO3UUJ8DrqEJJ" --format flac --smart-folders

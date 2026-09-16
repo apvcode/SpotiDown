@@ -1,8 +1,38 @@
 ﻿import os
+import re
 import yt_dlp
+from pathlib import Path
 from typing import Dict, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
 from imageio_ffmpeg import get_ffmpeg_exe
+from mutagen import File as open_audio_file, MutagenError
 from spotidown.matcher import SmartAudioMatcher
+
+
+def get_youtube_video_id(url: str) -> Optional[str]:
+    """Return the ID from a single YouTube video URL, if valid."""
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in ("http", "https"):
+        return None
+    host = (parsed.hostname or "").lower()
+    video_id = None
+    if host in ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"):
+        if parsed.path == "/watch":
+            video_id = parse_qs(parsed.query).get("v", [None])[0]
+        else:
+            match = re.fullmatch(r"/(?:shorts|live)/([A-Za-z0-9_-]{11})/?", parsed.path)
+            if match:
+                video_id = match.group(1)
+    elif host in ("youtu.be", "www.youtu.be"):
+        match = re.fullmatch(r"/([A-Za-z0-9_-]{11})/?", parsed.path)
+        if match:
+            video_id = match.group(1)
+    return video_id if video_id and re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) else None
+
+
+def is_youtube_video_url(url: str) -> bool:
+    """Accept a single YouTube video URL, including short and Shorts links."""
+    return get_youtube_video_id(url) is not None
 
 class AudioDownloader:
     def __init__(
@@ -40,6 +70,77 @@ class AudioDownloader:
             return os.path.join(target_dir, filename)
             
         return os.path.join(self.output_dir, filename)
+
+    def _find_existing_youtube_video(self, video_id: str) -> Optional[str]:
+        """Find a previously downloaded video by its embedded source URL."""
+        folder = Path(self.output_dir)
+        candidates = folder.rglob(f"*.{self.audio_format}") if self.smart_folders else folder.glob(f"*.{self.audio_format}")
+        for path in candidates:
+            try:
+                if path.stat().st_size <= 100000:
+                    continue
+                audio = open_audio_file(path)
+                if not audio or not audio.tags:
+                    continue
+                for key, frame in audio.tags.items():
+                    if 'purl' not in str(key).lower():
+                        continue
+                    values = getattr(frame, 'text', frame)
+                    if not isinstance(values, (list, tuple)):
+                        values = [values]
+                    if any(get_youtube_video_id(str(value)) == video_id for value in values):
+                        return str(path)
+            except (OSError, ValueError, TypeError, MutagenError):
+                continue
+        return None
+
+    def download_youtube_url(self, url: str) -> Tuple[Optional[str], bool]:
+        """Download audio from the exact YouTube video supplied by the user."""
+        video_id = get_youtube_video_id(url)
+        if not video_id:
+            raise ValueError("Invalid YouTube video URL.")
+
+        if self.skip_existing:
+            existing = self._find_existing_youtube_video(video_id)
+            if existing:
+                return existing, True
+
+        quality = '320' if self.audio_format == 'mp3' else None
+        ydl_opts = {
+            'format': 'bestaudio/best',
+            'noplaylist': True,
+            'ffmpeg_location': get_ffmpeg_exe(),
+            'postprocessors': [{
+                'key': 'FFmpegExtractAudio',
+                'preferredcodec': self.audio_format,
+                'preferredquality': quality,
+            }, {'key': 'FFmpegMetadata'}],
+            'quiet': True,
+            'no_warnings': True,
+            'no_color': True,
+        }
+        if self.enable_sponsorblock:
+            ydl_opts['sponsorblock_remove'] = {'music_offtopic', 'intro', 'outro', 'sponsor', 'preview', 'filler'}
+
+        with yt_dlp.YoutubeDL({'quiet': True, 'no_warnings': True, 'no_color': True, 'noplaylist': True}) as ydl:
+            info = ydl.extract_info(url, download=False)
+            if not info or info.get('_type') == 'playlist':
+                raise ValueError("The URL does not point to a single YouTube video.")
+            metadata = {
+                'name': info.get('title') or info.get('id') or 'Unknown',
+                'artists': [info.get('uploader') or info.get('channel') or 'YouTube'],
+            }
+            target_path = self._get_target_filename(metadata)
+            if self.skip_existing and os.path.exists(target_path) and os.path.getsize(target_path) > 100000:
+                return target_path, True
+
+        ydl_opts['outtmpl'] = os.path.splitext(target_path)[0] + '.%(ext)s'
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.extract_info(url, download=True)
+
+        if os.path.exists(target_path):
+            return target_path, False
+        raise RuntimeError("YouTube audio was downloaded but the output file was not found.")
 
     def search_and_download(self, metadata: Dict) -> Tuple[Optional[str], bool]:
         """
