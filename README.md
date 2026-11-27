@@ -92,12 +92,17 @@ python -m venv venv
 # Linux / macOS:
 # source venv/bin/activate
 
-# 3. Install required dependencies
-pip install -r requirements.txt
+# 3. Install SpotiDown (adds the `spotidown` command)
+pip install -e .
 
 # 4. Launch SpotiDown
-python main.py
+spotidown
+# or: python main.py
 ```
+
+> Installing with `pip install -e .` gives you the `spotidown` command and
+> makes updates a `git pull` away. `pip install -r requirements.txt` still works
+> if you prefer to run `python main.py`.
 
 ---
 
@@ -149,7 +154,41 @@ python main.py update
 
 # View version info
 python main.py --version
+
+# Show the real error behind a failed download
+python main.py download "Daft Punk Get Lucky" --verbose
 ```
+
+---
+
+## 🩺 Troubleshooting & Logs
+
+Every run writes a rotating log to `~/.spotidown/logs/spotidown.log`
+(1 MB × 3 files, so it never grows without bound). Add `--verbose` to see the
+same messages in the terminal, including the reason a download failed.
+
+Settings changed in the interactive **Settings** menu are saved to
+`~/.spotidown/config.json` and restored on the next start.
+
+| File | Purpose |
+| :--- | :--- |
+| `~/.spotidown/config.json` | Default format, SponsorBlock, Smart Folders, threads |
+| `~/.spotidown/credentials.json` | Spotify Client ID / Secret (mode 0600) |
+| `~/.spotidown/token.cache` | Spotify OAuth token |
+| `~/.spotidown/logs/spotidown.log` | Debug log, rotated automatically |
+
+---
+
+## 🧑‍💻 Development
+
+```bash
+pip install -e ".[dev]"   # pytest + ruff
+ruff check .              # lint
+pytest -q                 # tests (offline, no network access)
+```
+
+The test suite never touches the network: any socket call fails the test.
+CI runs ruff and pytest on Python 3.10, 3.12 and 3.13.
 
 ---
 
@@ -305,7 +344,41 @@ python main.py update
 
 # Посмотреть версию
 python main.py --version
+
+# Показать реальную причину сбоя загрузки
+python main.py download "Daft Punk Get Lucky" --verbose
 ```
+
+---
+
+### 🩺 Логи и диагностика
+
+Каждый запуск пишет лог в `~/.spotidown/logs/spotidown.log` (ротация: 1 МБ × 3 файла).
+Флаг `--verbose` дополнительно выводит те же сообщения в консоль, включая
+причину неудачной загрузки.
+
+Настройки из интерактивного меню **Settings** сохраняются в
+`~/.spotidown/config.json` и подхватываются при следующем запуске.
+
+| Файл | Назначение |
+| :--- | :--- |
+| `~/.spotidown/config.json` | Формат, SponsorBlock, Smart Folders, потоки |
+| `~/.spotidown/credentials.json` | Client ID / Secret Spotify (права 0600) |
+| `~/.spotidown/token.cache` | OAuth-токен Spotify |
+| `~/.spotidown/logs/spotidown.log` | Логи с автоматической ротацией |
+
+---
+
+### 🧑‍💻 Для разработчиков
+
+```bash
+pip install -e ".[dev]"   # pytest + ruff
+ruff check .              # проверка стиля
+pytest -q                 # тесты (без сети)
+```
+
+Тесты полностью офлайновые: любой сетевой вызов падает с ошибкой.
+CI гоняет ruff и pytest на Python 3.10, 3.12 и 3.13.
 
 ---
 

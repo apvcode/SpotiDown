@@ -60,6 +60,7 @@ ignore = [
     "E501",   # long lines are mostly Rich markup strings
     "UP006",  # typing.List/Dict is used consistently in this codebase
     "UP035",
+    "UP045",  # Optional[X] is the style used across the codebase
     "B008",   # typer.Option() in defaults is the documented style
 ]
 

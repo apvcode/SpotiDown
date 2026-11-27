@@ -1,6 +1,6 @@
 ﻿import json
 import re
-from typing import Dict
+from typing import Dict, Optional
 
 import requests
 
@@ -10,6 +10,10 @@ from spotidown.logger import get_logger
 logger = get_logger(__name__)
 
 REQUEST_TIMEOUT = 10
+
+
+class SpotifyScrapeError(RuntimeError):
+    """The public Spotify page could not be parsed."""
 
 
 class SpotifyClient:
@@ -43,131 +47,131 @@ class SpotifyClient:
 
         return self._get_metadata_via_scraper(item_type, item_id, url)
 
+    # ---- shared helpers -------------------------------------------------
+
+    @staticmethod
+    def _first_cover(**objects) -> Optional[str]:
+        """Return the first image URL found in any of the given Spotify objects."""
+        for obj in objects:
+            if not obj:
+                continue
+            images = obj.get("images") or []
+            if images and images[0].get("url"):
+                return images[0]["url"]
+        return None
+
+    @staticmethod
+    def _track_to_meta(
+        track: Dict,
+        *,
+        fallback_cover: Optional[str] = None,
+        fallback_album: Optional[str] = None,
+        fallback_release_date: Optional[str] = None,
+    ) -> Optional[Dict]:
+        """Normalize one Spotify track object into our metadata shape."""
+        if not track or not track.get("id"):
+            return None
+        album = track.get("album") or {}
+        images = album.get("images") or []
+        cover_url = images[0]["url"] if images else fallback_cover
+        release_date = album.get("release_date", "")[:4] or fallback_release_date
+        return {
+            "id": track["id"],
+            "name": track.get("name"),
+            "artists": [a["name"] for a in track.get("artists", [])],
+            "duration_ms": track.get("duration_ms"),
+            "release_date": release_date,
+            "cover_url": cover_url,
+            "album": album.get("name") or fallback_album,
+        }
+
+    def _paginate(self, first_page: Dict):
+        """Yield items from a paged Spotify response, following 'next'."""
+        page = first_page
+        while page:
+            yield from page.get("items", [])
+            next_page = page.get("next")
+            if not next_page:
+                return
+            page = self.api.next(page)
+
     def _get_metadata_via_api(self, item_type: str, item_id: str, url: str) -> Dict:
         if item_type == "track":
             track = self.api.track(item_id)
-            album = track.get("album", {})
-            images = album.get("images", [])
-            cover_url = images[0]["url"] if images else None
-            release_date = album.get("release_date", "")[:4]
-            return {
-                "type": "track",
-                "id": item_id,
-                "name": track["name"],
-                "artists": [a["name"] for a in track.get("artists", [])],
-                "duration_ms": track["duration_ms"],
-                "release_date": release_date,
-                "cover_url": cover_url
-            }
-        elif item_type == "album":
+            meta = self._track_to_meta(track)
+            if meta is None:
+                raise ValueError("Spotify returned an incomplete track object")
+            meta["type"] = "track"
+            return meta
+
+        if item_type == "album":
             album = self.api.album(item_id)
-            images = album.get("images", [])
-            cover_url = images[0]["url"] if images else None
-            release_date = album.get("release_date", "")[:4]
-            tracks = []
-
-            results = self.api.album_tracks(item_id)
-            while results:
-                for item in results['items']:
-                    tracks.append({
-                        "id": item["id"],
-                        "name": item["name"],
-                        "artists": [a["name"] for a in item.get("artists", [])],
-                        "duration_ms": item["duration_ms"],
-                        "release_date": release_date,
-                        "cover_url": cover_url,
-                        "album": album["name"]
-                    })
-                if results['next']:
-                    results = self.api.next(results)
-                else:
-                    break
-
+            release_date = (album.get("release_date") or "")[:4]
+            cover_url = self._first_cover(album)
+            tracks = [
+                meta
+                for item in self._paginate(self.api.album_tracks(item_id))
+                if (meta := self._track_to_meta(
+                    item, fallback_cover=cover_url, fallback_release_date=release_date
+                ))
+            ]
             return {
                 "type": "album",
                 "id": item_id,
                 "name": album["name"],
                 "cover_url": cover_url,
-                "tracks": tracks
+                "tracks": tracks,
             }
-        elif item_type == "playlist":
+
+        if item_type == "playlist":
             playlist = self.api.playlist(item_id)
-            images = playlist.get("images", [])
-            cover_url = images[0]["url"] if images else None
-            tracks = []
-
-            results = self.api.playlist_items(item_id)
-            while results:
-                for item in results['items']:
-                    track = item.get("track")
-                    if not track: continue
-                    t_album = track.get("album", {})
-                    t_images = t_album.get("images", [])
-                    t_cover_url = t_images[0]["url"] if t_images else cover_url
-                    t_release_date = t_album.get("release_date", "")[:4]
-                    tracks.append({
-                        "id": track["id"],
-                        "name": track["name"],
-                        "artists": [a["name"] for a in track.get("artists", [])],
-                        "duration_ms": track["duration_ms"],
-                        "release_date": t_release_date,
-                        "cover_url": t_cover_url,
-                        "album": t_album.get("name")
-                    })
-                if results['next']:
-                    results = self.api.next(results)
-                else:
-                    break
-
+            cover_url = self._first_cover(playlist)
+            tracks = [
+                meta
+                for item in self._paginate(self.api.playlist_items(item_id))
+                if (meta := self._track_to_meta(item.get("track"), fallback_cover=cover_url))
+            ]
             return {
                 "type": "playlist",
                 "id": item_id,
                 "name": playlist["name"],
                 "cover_url": cover_url,
-                "tracks": tracks
+                "tracks": tracks,
             }
-        elif item_type == "artist":
+
+        if item_type == "artist":
             artist = self.api.artist(item_id)
-            images = artist.get("images", [])
-            cover_url = images[0]["url"] if images else None
-            tracks = []
-
-            # Fetch top tracks for artist
-            results = self.api.artist_top_tracks(item_id)
-            for track in results['tracks']:
-                t_album = track.get("album", {})
-                t_images = t_album.get("images", [])
-                t_cover_url = t_images[0]["url"] if t_images else cover_url
-                t_release_date = t_album.get("release_date", "")[:4]
-                tracks.append({
-                    "id": track["id"],
-                    "name": track["name"],
-                    "artists": [a["name"] for a in track.get("artists", [])],
-                    "duration_ms": track["duration_ms"],
-                    "release_date": t_release_date,
-                    "cover_url": t_cover_url,
-                    "album": t_album.get("name")
-                })
-
+            cover_url = self._first_cover(artist)
+            top = self.api.artist_top_tracks(item_id).get("tracks", [])
+            tracks = [
+                meta
+                for track in top
+                if (meta := self._track_to_meta(track, fallback_cover=cover_url))
+            ]
             return {
                 "type": "artist",
                 "id": item_id,
                 "name": artist["name"],
                 "cover_url": cover_url,
-                "tracks": tracks
+                "tracks": tracks,
             }
+
+        raise ValueError(f"Unsupported Spotify item type: {item_type}")
 
     def _get_metadata_via_scraper(self, item_type: str, item_id: str, url: str) -> Dict:
         embed_url = f"https://open.spotify.com/embed/{item_type}/{item_id}"
         response = self.session.get(embed_url, timeout=REQUEST_TIMEOUT)
         if response.status_code != 200:
-            raise Exception(f"Failed to fetch data. Status code: {response.status_code}")
+            raise SpotifyScrapeError(f"Spotify embed page returned HTTP {response.status_code}")
 
         json_match = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', response.text)
         if not json_match:
-            raise Exception("Could not find metadata in the page.")
+            raise SpotifyScrapeError("Could not find metadata in the Spotify page")
 
-        data = json.loads(json_match.group(1))
+        try:
+            data = json.loads(json_match.group(1))
+        except ValueError as exc:
+            raise SpotifyScrapeError(f"Spotify page contained invalid JSON: {exc}") from exc
 
         try:
             entity = data["props"]["pageProps"]["state"]["data"]["entity"]
@@ -223,8 +227,34 @@ class SpotifyClient:
                     "cover_url": cover_url,
                     "tracks": tracks
                 }
-        except KeyError as e:
-            raise Exception(f"Failed to parse metadata structure: {e}")
+        except KeyError as exc:
+            raise SpotifyScrapeError(f"Unexpected Spotify page structure: {exc}") from exc
+
+    @staticmethod
+    def _scraper_cover_url(entity: Dict) -> Optional[str]:
+        """Pick the cover from the embed payload (artist avatars or album art)."""
+        visuals = entity.get("visuals") or {}
+        avatar = (visuals.get("avatarImage") or {}).get("sources") or []
+        if avatar:
+            return avatar[0].get("url")
+        cover_art = (entity.get("coverArt") or {}).get("sources") or []
+        if cover_art:
+            return cover_art[0].get("url")
+        return None
+
+    def _oembed_cover_url(self, url: str) -> Optional[str]:
+        oembed_url = f"https://open.spotify.com/oembed?url={url}"
+        try:
+            response = self.session.get(oembed_url, timeout=REQUEST_TIMEOUT)
+        except requests.RequestException as exc:
+            logger.warning("oEmbed lookup failed: %s", exc)
+            return None
+        if response.status_code != 200:
+            return None
+        try:
+            return response.json().get("thumbnail_url")
+        except ValueError:
+            return None
 
 if __name__ == "__main__":
     client = SpotifyClient()
