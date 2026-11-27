@@ -1,5 +1,6 @@
+from typing import Dict
+
 import requests
-from typing import Dict, Optional
 
 from spotidown.logger import get_logger
 
@@ -14,7 +15,7 @@ class LyricsFetcher:
             "User-Agent": "SpotiDown/1.0 (https://github.com/SpotiDown)"
         })
 
-    def get_lyrics(self, artist_name: str, track_name: str, album_name: Optional[str] = None, duration_ms: Optional[int] = None) -> Optional[Dict[str, str]]:
+    def get_lyrics(self, artist_name: str, track_name: str, album_name: str | None = None, duration_ms: int | None = None) -> Dict[str, str] | None:
         """
         Fetches synced (LRC) and plain lyrics from LRCLIB.
         """

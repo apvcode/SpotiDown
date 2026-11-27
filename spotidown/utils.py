@@ -2,7 +2,7 @@
 
 import os
 import re
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 # Characters allowed inside a generated file/folder name.
 _ALLOWED = re.compile(r"[^\w\s\-_().,&]", re.UNICODE)
@@ -16,7 +16,7 @@ _RESERVED_WINDOWS_NAMES = {
 }
 
 
-def sanitize_filename(value: Optional[str], default: str = "Unknown") -> str:
+def sanitize_filename(value: str | None, default: str = "Unknown") -> str:
     """
     Turn arbitrary metadata text into something safe for any filesystem.
 
@@ -47,7 +47,7 @@ def artists_string(metadata: Dict) -> str:
 
 
 def collection_output_dir(
-    base_dir: str, collection_name: Optional[str], smart_folders: bool
+    base_dir: str, collection_name: str | None, smart_folders: bool
 ) -> str:
     """
     Return the folder a downloaded album/playlist should go to.

@@ -1,6 +1,6 @@
-import requests
-from typing import List, Dict
+from typing import Dict, List
 
+import requests
 import yt_dlp
 
 from spotidown.logger import get_logger
@@ -68,7 +68,7 @@ class MusicSearcher:
                             uploader = entry.get("uploader", "Unknown Artist")
                             duration = entry.get("duration", 0)
                             thumbnail = entry.get("thumbnails", [{}])[-1].get("url") if entry.get("thumbnails") else None
-                            
+
                             results.append({
                                 "name": title,
                                 "artists": [uploader],

@@ -7,3 +7,4 @@ InquirerPy>=0.3.4
 imageio-ffmpeg>=0.5.1
 spotipy>=2.23.0
 pyTelegramBotAPI>=4.15.0
+packaging>=23.0

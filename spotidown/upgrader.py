@@ -2,28 +2,28 @@ import os
 import re
 import shutil
 import tempfile
-from pathlib import Path
-from typing import List, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import List, Tuple
 
 import mutagen
 from mutagen.id3 import ID3
 from rich.console import Console
-from rich.table import Table
 from rich.panel import Panel
 from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
     Progress,
     SpinnerColumn,
-    TextColumn,
-    BarColumn,
     TaskProgressColumn,
+    TextColumn,
     TimeRemainingColumn,
-    MofNCompleteColumn,
 )
+from rich.table import Table
 
+from spotidown.downloader import AudioDownloader, DownloadError
 from spotidown.logger import get_logger
 from spotidown.search import MusicSearcher
-from spotidown.downloader import AudioDownloader, DownloadError
 from spotidown.tagger import AudioTagger
 from spotidown.utils import relative_backup_path
 
@@ -37,7 +37,7 @@ class AudioFileInfo:
         self.filepath = filepath
         self.filename = os.path.basename(filepath)
         self.extension = os.path.splitext(filepath)[1].lower()
-        self.bitrate_kbps: Optional[int] = None
+        self.bitrate_kbps: int | None = None
         self.is_lossless: bool = False
         self.artist: str = ''
         self.title: str = ''
@@ -55,7 +55,7 @@ class AudioFileInfo:
 
             if hasattr(audio, 'info') and audio.info is not None:
                 self.duration_sec = getattr(audio.info, 'length', 0.0)
-                
+
                 # Check for lossless formats
                 if self.extension in {'.flac', '.wav', '.alac'}:
                     self.is_lossless = True
@@ -133,7 +133,7 @@ class AudioFileInfo:
         base = os.path.splitext(self.filename)[0]
         cleaned = re.sub(r'^\d+[\s\.\-_]+', '', base).strip()
         cleaned = re.sub(r'\[.*?\]|\(.*?\)', '', cleaned).strip()
-        
+
         if ' - ' in cleaned:
             parts = cleaned.split(' - ', 1)
             self.artist = parts[0].strip()
@@ -154,7 +154,7 @@ class AudioFileInfo:
     def needs_upgrade(self, target_format: str, min_bitrate: int = 320) -> bool:
         if target_format.lower() == 'flac' and not self.is_lossless:
             return True
-        
+
         if self.bitrate_kbps and self.bitrate_kbps < (min_bitrate - 15):
             return True
 
@@ -195,7 +195,7 @@ def scan_music_directory(directory_path: str, recursive: bool = True) -> List[Au
 
 def _verify_new_file(
     new_path: str, target_format: str, min_bitrate: int
-) -> Optional[str]:
+) -> str | None:
     """
     Return a reason when the downloaded file is not actually an upgrade.
 
@@ -245,7 +245,7 @@ def upgrade_single_track(
     file_info: AudioFileInfo,
     target_format: str,
     output_dir: str,
-    backup_dir: Optional[str] = None,
+    backup_dir: str | None = None,
     smart_folders: bool = False,
     enable_sponsorblock: bool = True,
     min_bitrate: int = 320,
@@ -341,7 +341,7 @@ def run_library_upgrader(
     enable_sponsorblock: bool = True
 ):
     console.print(f'[bold cyan]🔍 Scanning directory:[/bold cyan] [yellow]{directory_path}[/yellow]...')
-    
+
     files = scan_music_directory(directory_path)
     if not files:
         console.print('[red]❌ No audio files found in the specified directory.[/red]')
@@ -367,12 +367,12 @@ def run_library_upgrader(
         lossless_str = ' (Lossless)' if f.is_lossless else ''
         quality_display = f'{f.extension.upper()} • {bitrate_str}{lossless_str}'
         tags_display = '✅ Complete' if (f.has_cover and f.artist) else '⚠️ Low/Missing'
-        
+
         if f in to_upgrade:
             action_display = f'[bold green]⬆️ Upgrade to {target_format.upper()}[/bold green]'
         else:
             action_display = '[dim cyan]✔ Already High Quality[/dim cyan]'
-            
+
         table.add_row(f.display_name[:35], quality_display, tags_display, action_display)
 
     console.print(table)

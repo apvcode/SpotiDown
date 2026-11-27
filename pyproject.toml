@@ -1,0 +1,70 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spotidown"
+dynamic = ["version"]
+description = "Spotify & YouTube music downloader with smart matching, lyrics and a library upgrader"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "ApvCode" }]
+keywords = ["spotify", "youtube", "downloader", "music", "cli", "flac"]
+classifiers = [
+    "Environment :: Console",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Sound/Audio",
+]
+dependencies = [
+    "typer>=0.12.0",
+    "rich>=13.8.0",
+    "yt-dlp>=2024.1.1",
+    "mutagen>=1.47.0",
+    "requests>=2.31.0",
+    "InquirerPy>=0.3.4",
+    "imageio-ffmpeg>=0.5.1",
+    "spotipy>=2.23.0",
+    "pyTelegramBotAPI>=4.15.0",
+    "packaging>=23.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.scripts]
+spotidown = "spotidown.cli:app"
+
+[project.urls]
+Homepage = "https://github.com/apvcode/SpotiDown"
+Releases = "https://github.com/apvcode/SpotiDown/releases"
+
+[tool.setuptools]
+packages = ["spotidown"]
+
+[tool.setuptools.dynamic]
+version = { attr = "spotidown.__version__" }
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+exclude = ["venv", ".venv-dev", "build", "exe"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+    "E501",   # long lines are mostly Rich markup strings
+    "UP006",  # typing.List/Dict is used consistently in this codebase
+    "UP035",
+    "B008",   # typer.Option() in defaults is the documented style
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]

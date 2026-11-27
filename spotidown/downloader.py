@@ -1,11 +1,14 @@
 import os
 import re
-import yt_dlp
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Tuple
 from urllib.parse import parse_qs, urlparse
+
+import yt_dlp
 from imageio_ffmpeg import get_ffmpeg_exe
-from mutagen import File as open_audio_file, MutagenError
+from mutagen import File as open_audio_file
+from mutagen import MutagenError
+
 from spotidown.logger import get_logger
 from spotidown.matcher import SmartAudioMatcher
 from spotidown.utils import artists_string, sanitize_filename
@@ -19,7 +22,7 @@ SUPPORTED_FORMATS = ("mp3", "flac", "m4a", "opus")
 class DownloadError(RuntimeError):
     """A download failed for a reason worth showing to the user."""
 
-    def __init__(self, message: str, track: Optional[str] = None):
+    def __init__(self, message: str, track: str | None = None):
         super().__init__(message)
         self.track = track
 
@@ -40,7 +43,7 @@ class _YtDlpLogger:
         logger.error("yt-dlp: %s", msg)
 
 
-def get_youtube_video_id(url: str) -> Optional[str]:
+def get_youtube_video_id(url: str) -> str | None:
     """Return the ID from a single YouTube video URL, if valid."""
     parsed = urlparse(url.strip())
     if parsed.scheme not in ("http", "https"):
@@ -106,7 +109,7 @@ class AudioDownloader:
 
         return os.path.join(self.output_dir, filename)
 
-    def _find_existing_youtube_video(self, video_id: str) -> Optional[str]:
+    def _find_existing_youtube_video(self, video_id: str) -> str | None:
         """Find a previously downloaded video by its embedded source URL."""
         folder = Path(self.output_dir)
         candidates = folder.rglob(f"*.{self.audio_format}") if self.smart_folders else folder.glob(f"*.{self.audio_format}")
@@ -147,7 +150,7 @@ class AudioDownloader:
         opts.update(extra)
         return opts
 
-    def download_youtube_url(self, url: str) -> Tuple[Optional[str], bool]:
+    def download_youtube_url(self, url: str) -> Tuple[str | None, bool]:
         """Download audio from the exact YouTube video supplied by the user."""
         video_id = get_youtube_video_id(url)
         if not video_id:
@@ -197,7 +200,7 @@ class AudioDownloader:
             track=metadata['name'],
         )
 
-    def search_and_download(self, metadata: Dict) -> Tuple[Optional[str], bool]:
+    def search_and_download(self, metadata: Dict) -> Tuple[str | None, bool]:
         """
         Uses SmartAudioMatcher to pinpoint the official studio version,
         removes SponsorBlock non-music sections, and downloads it in the desired format.

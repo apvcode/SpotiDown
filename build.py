@@ -4,9 +4,9 @@ Usage:
     python build.py
 """
 
+import os
 import subprocess
 import sys
-import os
 
 if sys.platform == "win32":
     try:
@@ -38,7 +38,7 @@ def build_exe():
         "main.py"
     ]
     subprocess.check_call(cmd)
-    
+
     exe_path = os.path.join("exe", "SpotiDown.exe")
     if os.path.exists(exe_path):
         print(f"\n🎉 Build successful! Executable is located at: {os.path.abspath(exe_path)}")

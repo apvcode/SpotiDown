@@ -1,10 +1,10 @@
-import sys
 import os
-from dataclasses import dataclass
-from pathlib import Path
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import List, Dict, Optional, Tuple
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List
 
 if sys.platform == "win32":
     try:
@@ -14,35 +14,35 @@ if sys.platform == "win32":
         pass
 
 import typer
-from rich.console import Console
-from rich.panel import Panel
-from rich.status import Status
-from rich.table import Table
-from rich.progress import (
-    Progress,
-    SpinnerColumn,
-    TextColumn,
-    BarColumn,
-    TaskProgressColumn,
-    TimeRemainingColumn,
-    MofNCompleteColumn,
-)
 from InquirerPy import inquirer
 from InquirerPy.validator import PathValidator
+from rich.console import Console
+from rich.panel import Panel
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    SpinnerColumn,
+    TaskProgressColumn,
+    TextColumn,
+    TimeRemainingColumn,
+)
+from rich.status import Status
+from rich.table import Table
 
-from spotidown import __version__, __author__, __github__
-from spotidown.updater import check_for_updates, open_release_page
-from spotidown.spotify import SpotifyClient
+from spotidown import __author__, __github__, __version__
+from spotidown.config import DEFAULT_CONFIG, load_config, save_config
 from spotidown.downloader import (
+    SUPPORTED_FORMATS,
     AudioDownloader,
     DownloadError,
-    SUPPORTED_FORMATS,
     is_youtube_video_url,
 )
-from spotidown.config import DEFAULT_CONFIG, load_config, save_config
-from spotidown.logger import setup_logging, get_logger
-from spotidown.tagger import AudioTagger
+from spotidown.logger import get_logger, setup_logging
 from spotidown.search import MusicSearcher
+from spotidown.spotify import SpotifyClient
+from spotidown.tagger import AudioTagger
+from spotidown.updater import check_for_updates, open_release_page
 from spotidown.utils import collection_output_dir
 
 logger = get_logger(__name__)
@@ -94,7 +94,7 @@ def ask_download_directory() -> str:
         message=f"Save to default Downloads folder? ({default_path})",
         default=True
     ).execute()
-    
+
     if use_default_path:
         return default_path
     else:
@@ -111,8 +111,8 @@ class TrackResult:
 
     success: bool = False
     skipped: bool = False
-    path: Optional[str] = None
-    error: Optional[str] = None
+    path: str | None = None
+    error: str | None = None
 
 
 def process_single_track(
@@ -142,8 +142,8 @@ def process_single_track(
 def print_download_result(
     location: str,
     skipped: bool,
-    title: Optional[str] = None,
-    error: Optional[str] = None,
+    title: str | None = None,
+    error: str | None = None,
 ) -> None:
     """Show the same result panel for Spotify and YouTube downloads."""
     track_line = f"🎵 [bold white]{title}[/bold white]\n" if title else ""
@@ -200,13 +200,13 @@ def download_batch_parallel(
         smart_folders=smart_folders
     )
     tagger = AudioTagger()
-    
+
     skipped_count = 0
     downloaded_count = 0
     failed_count = 0
-    
+
     console.print(f"[cyan]⚡ Starting turbo-download ({len(tracks)} tracks, {max_workers} threads, [{audio_format.upper()} format])...[/cyan]")
-    
+
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
@@ -217,13 +217,13 @@ def download_batch_parallel(
         console=console,
     ) as progress:
         main_task = progress.add_task("[bold cyan]Downloading collection...", total=len(tracks))
-        
+
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             future_to_track = {
                 executor.submit(process_single_track, t, downloader, tagger): t
                 for t in tracks
             }
-            
+
             for future in as_completed(future_to_track):
                 track = future_to_track[future]
                 try:
@@ -249,7 +249,7 @@ def download_batch_parallel(
         stats_msg += f" | Skipped (already exist): [cyan]{skipped_count}[/cyan]"
     if failed_count > 0:
         stats_msg += f" | Failed: [red]{failed_count}[/red]"
-        
+
     console.print(Panel.fit(
         f"{stats_msg}\n📁 Location: [yellow]{output_dir}[/yellow]",
         border_style="green"
@@ -267,7 +267,7 @@ def download_cli(
         help="Audio format: " + ", ".join(SUPPORTED_FORMATS),
         case_sensitive=False,
     ),
-    output: Optional[str] = typer.Option(None, "--output", "-o", help="Target output folder"),
+    output: str | None = typer.Option(None, "--output", "-o", help="Target output folder"),
     sponsorblock: bool = typer.Option(True, help="Enable SponsorBlock (cut non-music audio)"),
     skip_existing: bool = typer.Option(True, help="Skip already downloaded files"),
     smart_folders: bool = typer.Option(False, help="Organize into Artist/Album folders"),
@@ -280,13 +280,13 @@ def download_cli(
     if is_youtube_video_url(target):
         download_youtube_video(target, output_dir, format, sponsorblock, skip_existing, smart_folders)
         return
-    
+
     # Check if target is a Spotify URL
     if "spotify.com" in target:
         with Status("[cyan]Fetching Spotify metadata...", spinner="dots", console=console):
             client = SpotifyClient()
             metadata = client.get_metadata(target)
-            
+
         item_type = metadata["type"]
         if item_type == "track":
             tracks_to_download = [metadata]
@@ -343,28 +343,28 @@ def search_cli(query: str = typer.Argument(..., help="Search query for songs")):
     with Status(f"[cyan]Searching for '{query}'...", spinner="dots", console=console):
         searcher = MusicSearcher()
         results = searcher.search(query, limit=10)
-    
+
     if not results:
         console.print(f"[red]No results found for '{query}'.[/red]")
         return
-        
+
     table = Table(title=f"Search Results for: {query}", border_style="cyan")
     table.add_column("#", style="dim")
     table.add_column("Title", style="bold white")
     table.add_column("Artist", style="green")
     table.add_column("Album", style="yellow")
     table.add_column("Year", style="magenta")
-    
+
     for idx, item in enumerate(results, 1):
         artists = ", ".join(item.get("artists", []))
         table.add_row(str(idx), item.get("name"), artists, item.get("album") or "-", str(item.get("release_date") or "-"))
-        
+
     console.print(table)
 
 @app.command("bot")
 def bot_cli(
     token: str = typer.Option(..., "--token", "-t", help="Telegram Bot Token"),
-    output: Optional[str] = typer.Option(None, "--output", "-o", help="Folder to save bot downloads"),
+    output: str | None = typer.Option(None, "--output", "-o", help="Folder to save bot downloads"),
     cleanup: bool = typer.Option(False, "--cleanup", help="Delete local files after sending them"),
 ):
     """Start SpotiDown as a Telegram Bot server."""
@@ -403,7 +403,7 @@ def update_cli():
     """Check for updates from GitHub releases."""
     with Status("[cyan]Checking for updates...", spinner="dots", console=console):
         has_update, latest_version, release_url = check_for_updates(__version__)
-    
+
     if has_update:
         console.print(Panel.fit(
             f"[bold green]🚀 New version available![/bold green]\n\n"
@@ -427,12 +427,12 @@ def interactive():
     CONFIG.update(load_config_safely())
     console.clear()
     console.print(LOGO)
-    
+
     # Animated check for updates & system initialization
     has_update = False
     latest_version = None
     release_url = None
-    
+
     with Status("[bold cyan]✨ Checking for updates & initializing SpotiDown engine...", spinner="dots12", console=console):
         time.sleep(0.5)
         try:
@@ -456,7 +456,7 @@ def interactive():
         f"[dim cyan]GitHub: {__github__}[/dim cyan]",
         border_style="green"
     ))
-    
+
     while True:
         try:
             format_display = CONFIG["format"].upper()
@@ -472,7 +472,7 @@ def interactive():
                 ],
                 pointer="> ",
             ).execute()
-            
+
             if action == "❌ Exit":
                 console.print("[dim]Goodbye! 👋[/dim]")
                 raise typer.Exit()
@@ -484,7 +484,7 @@ def interactive():
                 from spotidown.auth import SpotifyAuthenticator
                 auth = SpotifyAuthenticator()
                 auth_status = "Logged In" if auth.creds else "Not Logged In"
-                
+
                 setting_choice = inquirer.select(
                     message="Settings options:",
                     choices=[
@@ -498,7 +498,7 @@ def interactive():
                         "⬅️ Back"
                     ]
                 ).execute()
-                
+
                 if setting_choice.startswith("Change Audio Format"):
                     new_fmt = inquirer.select(
                         message="Select default audio format:",
@@ -626,9 +626,9 @@ def interactive():
                 bot_token = inquirer.text(message="Enter Bot Token:").execute()
                 if not bot_token or not bot_token.strip():
                     continue
-                
+
                 output_dir = ask_download_directory()
-                
+
                 from spotidown.bot import run_telegram_bot
                 try:
                     run_telegram_bot(bot_token.strip(), output_dir)
@@ -717,7 +717,7 @@ def interactive():
                 with Status("[cyan]Fetching metadata from Spotify...", spinner="dots", console=console) as status:
                     client = SpotifyClient()
                     metadata = client.get_metadata(url.strip())
-                    
+
                     item_type = metadata["type"]
                     if item_type == "track":
                         status.update(f"[green]Found Track:[/green] {metadata['artists'][0]} - {metadata['name']}")
@@ -729,7 +729,7 @@ def interactive():
                         status.update(f"[green]Found {item_type_str}:[/green] {metadata['name']} ({count} tracks)")
                         console.print(f"[bold white]{item_type_str}: {metadata['name']}[/bold white] 💿 ({count} tracks)")
                         tracks_to_download = metadata.get('tracks', [])
-                        
+
                         output_dir = collection_output_dir(
                             output_dir, metadata["name"], CONFIG["smart_folders"]
                         )
@@ -781,7 +781,7 @@ def version_callback(value: bool):
 @app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,
-    version: Optional[bool] = typer.Option(
+    version: bool | None = typer.Option(
         None,
         "--version",
         "-v",

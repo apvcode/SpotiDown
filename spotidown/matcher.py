@@ -1,5 +1,4 @@
-﻿import re
-from typing import Dict
+﻿from typing import Dict
 
 import yt_dlp
 
@@ -15,7 +14,7 @@ class SmartAudioMatcher:
     3. Rewards official Topic channels, Vevo, and official audio releases.
     4. Strongly penalizes unofficial covers, remixes, live recordings, slowed, and sped-up videos.
     """
-    
+
     BAD_KEYWORDS = [
         "remix", "live", "concert", "cover", "karaoke", "instrumental",
         "acoustic", "slowed", "sped up", "nightcore", "reverb",
@@ -28,32 +27,32 @@ class SmartAudioMatcher:
         uploader = (entry.get("uploader") or "").lower()
         channel = (entry.get("channel") or "").lower()
         duration = entry.get("duration") or 0
-        
+
         target_name = (metadata.get("name") or "").lower()
         artists = [a.lower() for a in metadata.get("artists", []) if a]
         target_duration_sec = (metadata.get("duration_ms") or 0) / 1000.0
-        
+
         score = 50  # Base starting score
-        
+
         # 1. YouTube Music Topic Channel (Original lossless master)
         if " - topic" in uploader or " - topic" in channel:
             if any(a in uploader or a in channel for a in artists):
                 score += 120
             else:
                 score += 40
-                
+
         # 2. Official audio tags in title
         if "official audio" in title or "(audio)" in title or "[audio]" in title:
             score += 30
         elif "official music video" in title or "official video" in title:
             score += 15
-            
+
         # 3. Artist presence check
         if any(a in uploader or a in title or a in channel for a in artists):
             score += 35
         else:
             score -= 60
-            
+
         # 4. Duration delta matching
         if target_duration_sec > 0 and duration > 0:
             diff = abs(target_duration_sec - duration)
@@ -69,7 +68,7 @@ class SmartAudioMatcher:
                 score -= 60
             else:
                 score -= 250  # Gross mismatch (e.g. podcast or loop)
-                
+
         # 5. Bad keywords penalty (if not explicitly in Spotify track title)
         for bad in self.BAD_KEYWORDS:
             if bad in title and bad not in target_name:
@@ -80,22 +79,22 @@ class SmartAudioMatcher:
     def find_best_youtube_url(self, metadata: Dict) -> str:
         artists_str = ", ".join(metadata.get("artists", []))
         song_name = metadata.get("name", "")
-        
+
         # Primary search query
         queries = [
             f"{artists_str} - {song_name} Audio",
             f"{artists_str} - {song_name}"
         ]
-        
+
         ydl_opts = {
             "extract_flat": True,
             "quiet": True,
             "no_warnings": True,
         }
-        
+
         all_candidates = []
         seen_ids = set()
-        
+
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             for q in queries:
                 try:
@@ -123,7 +122,7 @@ class SmartAudioMatcher:
 
         scored_candidates.sort(key=lambda x: x[0], reverse=True)
         best_score, best_candidate = scored_candidates[0]
-        
+
         best_id = best_candidate.get("id")
         if best_id:
             return f"https://www.youtube.com/watch?v={best_id}"

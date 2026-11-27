@@ -1,6 +1,6 @@
 ﻿import json
 import re
-from typing import Dict, Optional
+from typing import Dict
 
 import requests
 
@@ -30,17 +30,17 @@ class SpotifyClient:
         match = re.search(r'(track|album|playlist|artist)/([a-zA-Z0-9]+)', url)
         if not match:
             raise ValueError("Invalid Spotify URL. Must be a track, album, playlist, or artist.")
-        
+
         item_type = match.group(1)
         item_id = match.group(2)
-        
+
         if self.api:
             try:
                 return self._get_metadata_via_api(item_type, item_id, url)
             except Exception as exc:
                 # Tokens expired or rate limited: fall back to the public embed page.
                 logger.warning("Spotify API failed for %s, falling back to scraper: %s", item_id, exc)
-                
+
         return self._get_metadata_via_scraper(item_type, item_id, url)
 
     def _get_metadata_via_api(self, item_type: str, item_id: str, url: str) -> Dict:
@@ -65,7 +65,7 @@ class SpotifyClient:
             cover_url = images[0]["url"] if images else None
             release_date = album.get("release_date", "")[:4]
             tracks = []
-            
+
             results = self.api.album_tracks(item_id)
             while results:
                 for item in results['items']:
@@ -82,7 +82,7 @@ class SpotifyClient:
                     results = self.api.next(results)
                 else:
                     break
-                    
+
             return {
                 "type": "album",
                 "id": item_id,
@@ -95,7 +95,7 @@ class SpotifyClient:
             images = playlist.get("images", [])
             cover_url = images[0]["url"] if images else None
             tracks = []
-            
+
             results = self.api.playlist_items(item_id)
             while results:
                 for item in results['items']:
@@ -118,7 +118,7 @@ class SpotifyClient:
                     results = self.api.next(results)
                 else:
                     break
-                    
+
             return {
                 "type": "playlist",
                 "id": item_id,
@@ -131,7 +131,7 @@ class SpotifyClient:
             images = artist.get("images", [])
             cover_url = images[0]["url"] if images else None
             tracks = []
-            
+
             # Fetch top tracks for artist
             results = self.api.artist_top_tracks(item_id)
             for track in results['tracks']:
@@ -148,7 +148,7 @@ class SpotifyClient:
                     "cover_url": t_cover_url,
                     "album": t_album.get("name")
                 })
-            
+
             return {
                 "type": "artist",
                 "id": item_id,
@@ -156,22 +156,22 @@ class SpotifyClient:
                 "cover_url": cover_url,
                 "tracks": tracks
             }
-            
+
     def _get_metadata_via_scraper(self, item_type: str, item_id: str, url: str) -> Dict:
         embed_url = f"https://open.spotify.com/embed/{item_type}/{item_id}"
         response = self.session.get(embed_url, timeout=REQUEST_TIMEOUT)
         if response.status_code != 200:
             raise Exception(f"Failed to fetch data. Status code: {response.status_code}")
-            
+
         json_match = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', response.text)
         if not json_match:
             raise Exception("Could not find metadata in the page.")
-            
+
         data = json.loads(json_match.group(1))
-        
+
         try:
             entity = data["props"]["pageProps"]["state"]["data"]["entity"]
-            
+
             # Extract cover art url
             cover_url = None
             if "visuals" in entity and "avatarImage" in entity["visuals"] and entity["visuals"]["avatarImage"]:
@@ -182,14 +182,14 @@ class SpotifyClient:
                  sources = entity["coverArt"]["sources"]
                  if sources:
                      cover_url = sources[0]["url"]
-            
+
             if not cover_url:
                 # Fallback to fetching oembed data
                 oembed_url = f"https://open.spotify.com/oembed?url={url}"
                 oembed_res = self.session.get(oembed_url, timeout=REQUEST_TIMEOUT)
                 if oembed_res.status_code == 200:
                     cover_url = oembed_res.json().get("thumbnail_url")
-            
+
             release_date = entity.get("releaseDate", {}).get("isoString", "")[:4] if entity.get("releaseDate") else None
 
             if item_type == "track":

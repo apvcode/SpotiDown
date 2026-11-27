@@ -24,7 +24,7 @@ class SpotifyAuthenticator:
         if not CREDENTIALS_FILE.exists():
             return None
         try:
-            with open(CREDENTIALS_FILE, "r", encoding="utf-8") as f:
+            with open(CREDENTIALS_FILE, encoding="utf-8") as f:
                 data = json.load(f)
         except (OSError, ValueError) as exc:
             logger.warning("Could not read %s: %s", CREDENTIALS_FILE, exc)

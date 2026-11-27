@@ -56,3 +56,4 @@ venv.bak/
 
 # devx agent
 .devx/
+.venv-dev/

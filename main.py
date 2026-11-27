@@ -1,5 +1,4 @@
 import sys
-import os
 
 if sys.platform == "win32":
     try:

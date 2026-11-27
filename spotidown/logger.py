@@ -8,7 +8,6 @@ import logging
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Optional
 
 APP_DIR = Path.home() / ".spotidown"
 LOG_DIR = APP_DIR / "logs"
@@ -49,7 +48,7 @@ def setup_logging(verbose: bool = False) -> logging.Logger:
 
     logger.handlers.clear()
 
-    file_handler: Optional[RotatingFileHandler]
+    file_handler: RotatingFileHandler | None
     try:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         file_handler = RotatingFileHandler(

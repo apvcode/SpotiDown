@@ -1,16 +1,14 @@
 import os
+from typing import Dict
 
 import requests
-from typing import Dict, Optional
-
-from spotidown.logger import get_logger
-
-from mutagen.mp3 import MP3
-from mutagen.id3 import ID3, TIT2, TPE1, TYER, APIC, TALB, USLT
 from mutagen.flac import FLAC, Picture
+from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1, TYER, USLT
+from mutagen.mp3 import MP3
 from mutagen.mp4 import MP4, MP4Cover
 from mutagen.oggopus import OggOpus
 
+from spotidown.logger import get_logger
 from spotidown.lyrics import LyricsFetcher
 
 logger = get_logger(__name__)
@@ -53,7 +51,7 @@ class AudioTagger:
             return False
         return True
 
-    def _fetch_lyrics(self, file_path: str, metadata: Dict) -> Optional[str]:
+    def _fetch_lyrics(self, file_path: str, metadata: Dict) -> str | None:
         """Return lyric text, writing a .lrc sidecar when synced lyrics exist."""
         if not (metadata.get("name") and metadata.get("artists")):
             return None
@@ -82,7 +80,7 @@ class AudioTagger:
         return synced or lyrics_data.get("plain")
 
     @staticmethod
-    def _fetch_cover(cover_url: Optional[str]) -> Optional[bytes]:
+    def _fetch_cover(cover_url: str | None) -> bytes | None:
         if not cover_url:
             return None
         try:
