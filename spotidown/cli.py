@@ -1,6 +1,6 @@
 import sys
 import os
-import re
+from dataclasses import dataclass
 from pathlib import Path
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -31,11 +31,21 @@ from InquirerPy import inquirer
 from InquirerPy.validator import PathValidator
 
 from spotidown import __version__, __author__, __github__
-from spotidown.updater import check_for_updates, open_release_page, RELEASES_URL
+from spotidown.updater import check_for_updates, open_release_page
 from spotidown.spotify import SpotifyClient
-from spotidown.downloader import AudioDownloader, is_youtube_video_url
+from spotidown.downloader import (
+    AudioDownloader,
+    DownloadError,
+    SUPPORTED_FORMATS,
+    is_youtube_video_url,
+)
+from spotidown.config import DEFAULT_CONFIG, load_config, save_config
+from spotidown.logger import setup_logging, get_logger
 from spotidown.tagger import AudioTagger
 from spotidown.search import MusicSearcher
+from spotidown.utils import collection_output_dir
+
+logger = get_logger(__name__)
 
 LOGO = """[bold green]
  ███████╗██████╗  ██████╗ ████████╗██╗██████╗  ██████╗ ██╗    ██╗███╗   ██╗
@@ -51,14 +61,27 @@ app = typer.Typer(
 )
 console = Console()
 
-# Global default config in session
-CONFIG = {
-    "format": "mp3",
-    "sponsorblock": True,
-    "skip_existing": True,
-    "smart_folders": False,
-    "threads": 3,
-}
+# Settings are loaded from ~/.spotidown/config.json and saved back on change.
+CONFIG: Dict = {}
+
+def parse_audio_format(value: str) -> str:
+    """Normalize and validate a --format value."""
+    fmt = (value or "").lower().strip()
+    if fmt not in SUPPORTED_FORMATS:
+        raise typer.BadParameter(
+            f"unsupported format '{value}'. Choose one of: {', '.join(SUPPORTED_FORMATS)}"
+        )
+    return fmt
+
+
+def load_config_safely() -> Dict:
+    """Load persisted settings, falling back to defaults when the file is unreadable."""
+    try:
+        return load_config()
+    except Exception:
+        logger.exception("Could not load saved settings, using defaults")
+        return dict(DEFAULT_CONFIG)
+
 
 def get_default_downloads() -> str:
     """Returns the path to the user's Downloads folder."""
@@ -82,31 +105,55 @@ def ask_download_directory() -> str:
             only_directories=True,
         ).execute()
 
+@dataclass
+class TrackResult:
+    """Outcome of one track, including the reason when it failed."""
+
+    success: bool = False
+    skipped: bool = False
+    path: Optional[str] = None
+    error: Optional[str] = None
+
+
 def process_single_track(
     track_meta: Dict,
     downloader: AudioDownloader,
     tagger: AudioTagger
-) -> Tuple[bool, bool]:
-    """
-    Downloads and tags a single track.
-    Returns (success, is_skipped)
-    """
+) -> TrackResult:
+    """Download and tag a single track, keeping the failure reason."""
     try:
         download_path, is_skipped = downloader.search_and_download(track_meta)
-        if is_skipped:
-            return True, True
-        if download_path and os.path.exists(download_path):
-            tagger.tag_file(download_path, track_meta, fetch_lyrics=True)
-            return True, False
-    except Exception:
-        pass
-    return False, False
+    except DownloadError as exc:
+        logger.warning("Download failed for %s: %s", track_meta.get("name"), exc)
+        return TrackResult(error=str(exc))
+    except Exception as exc:
+        logger.exception("Unexpected error on %s", track_meta.get("name"))
+        return TrackResult(error=f"{type(exc).__name__}: {exc}")
+
+    if is_skipped:
+        return TrackResult(skipped=True, path=download_path)
+    if not download_path or not os.path.exists(download_path):
+        return TrackResult(error="File was not written to disk")
+    if not tagger.tag_file(download_path, track_meta, fetch_lyrics=True):
+        logger.warning("Tags were not written to %s", download_path)
+    return TrackResult(success=True, path=download_path)
 
 
-def print_download_result(location: str, skipped: bool, title: Optional[str] = None) -> None:
+def print_download_result(
+    location: str,
+    skipped: bool,
+    title: Optional[str] = None,
+    error: Optional[str] = None,
+) -> None:
     """Show the same result panel for Spotify and YouTube downloads."""
     track_line = f"🎵 [bold white]{title}[/bold white]\n" if title else ""
-    if skipped:
+    if error:
+        message = (
+            f"[bold red]❌ Download failed[/bold red]\n{track_line}"
+            f"⚠️ Reason: [red]{error}[/red]"
+        )
+        color = "red"
+    elif skipped:
         message = f"[bold yellow]⏩ Already downloaded — skipped[/bold yellow]\n{track_line}📁 Location: [yellow]{location}[/yellow]"
         color = "yellow"
     else:
@@ -120,15 +167,19 @@ def download_youtube_video(
     enable_sponsorblock: bool, skip_existing: bool, smart_folders: bool
 ) -> None:
     """Download one YouTube video's audio and report its actual output path."""
-    with Status(f"[cyan]Downloading YouTube audio [{audio_format.upper()}]...", spinner="bouncingBar", console=console):
-        downloader = AudioDownloader(
-            output_dir=output_dir,
-            audio_format=audio_format,
-            enable_sponsorblock=enable_sponsorblock,
-            skip_existing=skip_existing,
-            smart_folders=smart_folders,
-        )
-        path, skipped = downloader.download_youtube_url(url)
+    downloader = AudioDownloader(
+        output_dir=output_dir,
+        audio_format=audio_format,
+        enable_sponsorblock=enable_sponsorblock,
+        skip_existing=skip_existing,
+        smart_folders=smart_folders,
+    )
+    try:
+        with Status(f"[cyan]Downloading YouTube audio [{audio_format.upper()}]...", spinner="bouncingBar", console=console):
+            path, skipped = downloader.download_youtube_url(url)
+    except DownloadError as exc:
+        print_download_result(output_dir, skipped=False, error=str(exc))
+        return
     print_download_result(path, skipped)
 
 def download_batch_parallel(
@@ -176,16 +227,19 @@ def download_batch_parallel(
             for future in as_completed(future_to_track):
                 track = future_to_track[future]
                 try:
-                    success, is_skipped = future.result()
-                    if is_skipped:
+                    result = future.result()
+                    if result.skipped:
                         skipped_count += 1
-                    elif success:
+                    elif result.success:
                         downloaded_count += 1
                     else:
                         failed_count += 1
-                        console.print(f"[yellow]⚠️ Failed to download: {track.get('name')}[/yellow]")
+                        console.print(
+                            f"[yellow]⚠️ Failed: {track.get('name')} — {result.error}[/yellow]"
+                        )
                 except Exception as e:
                     failed_count += 1
+                    logger.exception("Worker crashed on %s", track.get("name"))
                     console.print(f"[red]❌ Error on {track.get('name')}: {e}[/red]")
                 finally:
                     progress.advance(main_task)
@@ -208,14 +262,19 @@ def download_batch_parallel(
 @app.command("download")
 def download_cli(
     target: str = typer.Argument(..., help="Spotify/YouTube video URL or song name to search"),
-    format: str = typer.Option("mp3", "--format", "-f", help="Audio format: mp3, flac, m4a, opus"),
+    format: str = typer.Option(
+        "mp3", "--format", "-f",
+        help="Audio format: " + ", ".join(SUPPORTED_FORMATS),
+        case_sensitive=False,
+    ),
     output: Optional[str] = typer.Option(None, "--output", "-o", help="Target output folder"),
     sponsorblock: bool = typer.Option(True, help="Enable SponsorBlock (cut non-music audio)"),
     skip_existing: bool = typer.Option(True, help="Skip already downloaded files"),
     smart_folders: bool = typer.Option(False, help="Organize into Artist/Album folders"),
-    threads: int = typer.Option(3, "--threads", "-t", help="Parallel download threads"),
+    threads: int = typer.Option(3, "--threads", "-t", min=1, max=16, help="Parallel download threads"),
 ):
     """Download from a Spotify/YouTube URL or a song search query."""
+    format = parse_audio_format(format)
     output_dir = output or get_default_downloads()
 
     if is_youtube_video_url(target):
@@ -235,9 +294,7 @@ def download_cli(
             item_type_str = item_type.capitalize()
             tracks_to_download = metadata.get("tracks", [])
             # Only append album directory if NOT using smart folders to avoid duplicate nesting
-            if not smart_folders:
-                safe_dir_name = "".join(c for c in metadata['name'] if c.isalnum() or c in " -_().,&")
-                output_dir = os.path.join(output_dir, safe_dir_name)
+            output_dir = collection_output_dir(output_dir, metadata["name"], smart_folders)
             os.makedirs(output_dir, exist_ok=True)
             console.print(f"[bold white]{item_type_str}: {metadata['name']}[/bold white] 💿 ({len(tracks_to_download)} tracks)")
     else:
@@ -261,14 +318,14 @@ def download_cli(
                 smart_folders=smart_folders
             )
             tagger = AudioTagger()
-            success, is_skipped = process_single_track(track, downloader, tagger)
+            result = process_single_track(track, downloader, tagger)
 
-        if is_skipped:
-            print_download_result(output_dir, skipped=True)
-        elif success:
-            print_download_result(output_dir, skipped=False)
-        else:
-            console.print(f"[red]❌ Download failed for: {track['name']}[/red]")
+        print_download_result(
+            result.path or output_dir,
+            skipped=result.skipped,
+            title=track.get("name"),
+            error=result.error,
+        )
     else:
         download_batch_parallel(
             tracks=tracks_to_download,
@@ -306,29 +363,34 @@ def search_cli(query: str = typer.Argument(..., help="Search query for songs")):
 
 @app.command("bot")
 def bot_cli(
-    token: str = typer.Option(..., "--token", "-t", help="Telegram Bot Token"), 
-    output: Optional[str] = typer.Option(None, "--output", "-o", help="Folder to save bot downloads")
+    token: str = typer.Option(..., "--token", "-t", help="Telegram Bot Token"),
+    output: Optional[str] = typer.Option(None, "--output", "-o", help="Folder to save bot downloads"),
+    cleanup: bool = typer.Option(False, "--cleanup", help="Delete local files after sending them"),
 ):
     """Start SpotiDown as a Telegram Bot server."""
     from spotidown.bot import run_telegram_bot
     out_dir = output or get_default_downloads()
-    run_telegram_bot(token, out_dir)
+    run_telegram_bot(token, out_dir, cleanup=cleanup)
 
 @app.command("upgrade")
 def upgrade_cli(
     directory: str = typer.Argument(..., help="Path to music folder to scan and upgrade"),
-    format: str = typer.Option("mp3", "--format", "-f", help="Target audio format: mp3, flac, m4a, opus"),
+    format: str = typer.Option(
+        "mp3", "--format", "-f",
+        help="Target audio format: " + ", ".join(SUPPORTED_FORMATS),
+        case_sensitive=False,
+    ),
     min_bitrate: int = typer.Option(320, "--min-bitrate", "-b", help="Target minimum bitrate in kbps (default: 320)"),
     backup: bool = typer.Option(True, "--backup/--no-backup", help="Backup original low quality files to _backup_low_quality"),
     smart_folders: bool = typer.Option(False, "--smart-folders", help="Organize upgraded songs into Artist/Album folders"),
-    threads: int = typer.Option(3, "--threads", "-t", help="Parallel download threads"),
+    threads: int = typer.Option(3, "--threads", "-t", min=1, max=16, help="Parallel download threads"),
     sponsorblock: bool = typer.Option(True, help="Enable SponsorBlock audio cleanup"),
 ):
     """Scan a local music folder and automatically upgrade low-quality tracks to 320kbps/FLAC with HD covers & lyrics."""
     from spotidown.upgrader import run_library_upgrader
     run_library_upgrader(
         directory_path=directory,
-        target_format=format,
+        target_format=parse_audio_format(format),
         min_bitrate=min_bitrate,
         backup=backup,
         smart_folders=smart_folders,
@@ -362,6 +424,7 @@ def update_cli():
 @app.command("interactive", hidden=True)
 def interactive():
     """Start the interactive mode for downloading tracks."""
+    CONFIG.update(load_config_safely())
     console.clear()
     console.print(LOGO)
     
@@ -374,8 +437,8 @@ def interactive():
         time.sleep(0.5)
         try:
             has_update, latest_version, release_url = check_for_updates(__version__)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Update check failed: %s", exc)
 
     if has_update:
         console.print(Panel.fit(
@@ -454,15 +517,19 @@ def interactive():
                         CONFIG["format"] = "m4a"
                     elif "OPUS" in new_fmt:
                         CONFIG["format"] = "opus"
+                    save_config(CONFIG)
                     console.print(f"[green]✅ Format changed to: {CONFIG['format'].upper()}[/green]")
                 elif setting_choice.startswith("Toggle SponsorBlock"):
                     CONFIG["sponsorblock"] = not CONFIG["sponsorblock"]
+                    save_config(CONFIG)
                     console.print(f"[green]✅ SponsorBlock is now: {'ON' if CONFIG['sponsorblock'] else 'OFF'}[/green]")
                 elif setting_choice.startswith("Toggle Smart Skip"):
                     CONFIG["skip_existing"] = not CONFIG["skip_existing"]
+                    save_config(CONFIG)
                     console.print(f"[green]✅ Smart Skip Existing is now: {'ON' if CONFIG['skip_existing'] else 'OFF'}[/green]")
                 elif setting_choice.startswith("Toggle Smart Folders"):
                     CONFIG["smart_folders"] = not CONFIG["smart_folders"]
+                    save_config(CONFIG)
                     console.print(f"[green]✅ Smart Folders is now: {'ON' if CONFIG['smart_folders'] else 'OFF'}[/green]")
                 elif setting_choice.startswith("🔐 Spotify Auth"):
                     if auth.creds:
@@ -620,14 +687,14 @@ def interactive():
                         smart_folders=CONFIG["smart_folders"]
                     )
                     tagger = AudioTagger()
-                    success, is_skipped = process_single_track(selected_track, downloader, tagger)
+                    result = process_single_track(selected_track, downloader, tagger)
 
-                if is_skipped:
-                    print_download_result(output_dir, skipped=True, title=selected_track['name'])
-                elif success:
-                    print_download_result(output_dir, skipped=False, title=selected_track['name'])
-                else:
-                    console.print(f"[red]❌ Failed to download '{selected_track['name']}'.[/red]")
+                print_download_result(
+                    result.path or output_dir,
+                    skipped=result.skipped,
+                    title=selected_track.get("name"),
+                    error=result.error,
+                )
 
             # -------------------------------------------------------------
             # 2. DOWNLOAD FROM URL
@@ -663,8 +730,9 @@ def interactive():
                         console.print(f"[bold white]{item_type_str}: {metadata['name']}[/bold white] 💿 ({count} tracks)")
                         tracks_to_download = metadata.get('tracks', [])
                         
-                        safe_dir_name = "".join(c for c in metadata['name'] if c.isalnum() or c in " -_().,&")
-                        output_dir = os.path.join(output_dir, safe_dir_name)
+                        output_dir = collection_output_dir(
+                            output_dir, metadata["name"], CONFIG["smart_folders"]
+                        )
                         os.makedirs(output_dir, exist_ok=True)
 
                 if len(tracks_to_download) == 1:
@@ -677,14 +745,14 @@ def interactive():
                             smart_folders=CONFIG["smart_folders"]
                         )
                         tagger = AudioTagger()
-                        success, is_skipped = process_single_track(tracks_to_download[0], downloader, tagger)
-                    
-                    if is_skipped:
-                        print_download_result(output_dir, skipped=True)
-                    elif success:
-                        print_download_result(output_dir, skipped=False)
-                    else:
-                        console.print(f"[red]❌ Failed to download '{tracks_to_download[0]['name']}'.[/red]")
+                        result = process_single_track(tracks_to_download[0], downloader, tagger)
+
+                    print_download_result(
+                        result.path or output_dir,
+                        skipped=result.skipped,
+                        title=tracks_to_download[0].get("name"),
+                        error=result.error,
+                    )
                 else:
                     download_batch_parallel(
                         tracks=tracks_to_download,
@@ -720,11 +788,18 @@ def main(
         help="Show version and author information.",
         callback=version_callback,
         is_eager=True
-    )
+    ),
+    verbose: bool = typer.Option(
+        False,
+        "--verbose",
+        help="Print detailed errors to the terminal and keep a log file.",
+    ),
 ):
     """
     SpotiDown - Beautiful Spotify & Music downloader by ApvCode.
     If no arguments are provided, it starts interactive mode.
     """
+    setup_logging(verbose)
+    logger.debug("SpotiDown %s starting (verbose=%s)", __version__, verbose)
     if ctx.invoked_subcommand is None:
         interactive()

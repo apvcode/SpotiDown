@@ -1,4 +1,4 @@
-﻿import os
+import os
 import re
 import yt_dlp
 from pathlib import Path
@@ -6,7 +6,38 @@ from typing import Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 from imageio_ffmpeg import get_ffmpeg_exe
 from mutagen import File as open_audio_file, MutagenError
+from spotidown.logger import get_logger
 from spotidown.matcher import SmartAudioMatcher
+from spotidown.utils import artists_string, sanitize_filename
+
+logger = get_logger(__name__)
+
+# Formats ffmpeg can actually write for us.
+SUPPORTED_FORMATS = ("mp3", "flac", "m4a", "opus")
+
+
+class DownloadError(RuntimeError):
+    """A download failed for a reason worth showing to the user."""
+
+    def __init__(self, message: str, track: Optional[str] = None):
+        super().__init__(message)
+        self.track = track
+
+
+class _YtDlpLogger:
+    """Bridge yt-dlp output into our own logger."""
+
+    def debug(self, msg: str) -> None:
+        logger.debug("yt-dlp: %s", msg)
+
+    def info(self, msg: str) -> None:
+        logger.debug("yt-dlp: %s", msg)
+
+    def warning(self, msg: str) -> None:
+        logger.warning("yt-dlp: %s", msg)
+
+    def error(self, msg: str) -> None:
+        logger.error("yt-dlp: %s", msg)
 
 
 def get_youtube_video_id(url: str) -> Optional[str]:
@@ -34,6 +65,7 @@ def is_youtube_video_url(url: str) -> bool:
     """Accept a single YouTube video URL, including short and Shorts links."""
     return get_youtube_video_id(url) is not None
 
+
 class AudioDownloader:
     def __init__(
         self,
@@ -43,32 +75,35 @@ class AudioDownloader:
         skip_existing: bool = True,
         smart_folders: bool = False
     ):
-        self.output_dir = output_dir
         self.audio_format = audio_format.lower()
+        if self.audio_format not in SUPPORTED_FORMATS:
+            raise ValueError(
+                f"Unsupported audio format '{audio_format}'. "
+                f"Choose one of: {', '.join(SUPPORTED_FORMATS)}"
+            )
+        self.output_dir = output_dir
         self.enable_sponsorblock = enable_sponsorblock
         self.skip_existing = skip_existing
         self.smart_folders = smart_folders
         self.matcher = SmartAudioMatcher()
-        if not os.path.exists(output_dir):
-            os.makedirs(output_dir, exist_ok=True)
+        os.makedirs(output_dir, exist_ok=True)
 
     def _get_target_filename(self, metadata: Dict) -> str:
         """Returns the sanitized destination filename."""
-        artists_str = ", ".join(metadata.get("artists", ["Unknown"]))
-        safe_artists = "".join(c for c in artists_str if c.isalnum() or c in " -_().,&").strip()
-        safe_name = "".join(c for c in metadata.get("name", "Unknown") if c.isalnum() or c in " -_().,&").strip()
+        safe_artists = sanitize_filename(artists_string(metadata))
+        safe_name = sanitize_filename(metadata.get("name"))
         filename = f"{safe_artists} - {safe_name}.{self.audio_format}"
-        
+
         if self.smart_folders:
-            safe_album = "".join(c for c in metadata.get("album", "Singles") if c.isalnum() or c in " -_().,&").strip()
+            safe_album = sanitize_filename(metadata.get("album"), "Singles")
             if os.path.basename(self.output_dir) == safe_album:
                 target_dir = os.path.join(self.output_dir, safe_artists)
             else:
                 target_dir = os.path.join(self.output_dir, safe_artists, safe_album)
-                
+
             os.makedirs(target_dir, exist_ok=True)
             return os.path.join(target_dir, filename)
-            
+
         return os.path.join(self.output_dir, filename)
 
     def _find_existing_youtube_video(self, video_id: str) -> Optional[str]:
@@ -94,6 +129,24 @@ class AudioDownloader:
                 continue
         return None
 
+    def _ydl_opts(self, **extra) -> Dict:
+        """Common yt-dlp options, routed through our logger."""
+        opts = {
+            'format': 'bestaudio/best',
+            'noplaylist': True,
+            'ffmpeg_location': get_ffmpeg_exe(),
+            'quiet': True,
+            'no_warnings': True,
+            'no_color': True,
+            'logger': _YtDlpLogger(),
+        }
+        if self.enable_sponsorblock:
+            opts['sponsorblock_remove'] = {
+                'music_offtopic', 'intro', 'outro', 'sponsor', 'preview', 'filler'
+            }
+        opts.update(extra)
+        return opts
+
     def download_youtube_url(self, url: str) -> Tuple[Optional[str], bool]:
         """Download audio from the exact YouTube video supplied by the user."""
         video_id = get_youtube_video_id(url)
@@ -105,50 +158,55 @@ class AudioDownloader:
             if existing:
                 return existing, True
 
+        try:
+            with yt_dlp.YoutubeDL(self._ydl_opts()) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except Exception as exc:
+            raise DownloadError(str(exc) or "Could not read the YouTube video") from exc
+
+        if not info or info.get('_type') == 'playlist':
+            raise DownloadError("The URL does not point to a single YouTube video.")
+
+        metadata = {
+            'name': info.get('title') or info.get('id') or 'Unknown',
+            'artists': [info.get('uploader') or info.get('channel') or 'YouTube'],
+        }
+        target_path = self._get_target_filename(metadata)
+        if self.skip_existing and os.path.exists(target_path) and os.path.getsize(target_path) > 100000:
+            return target_path, True
+
         quality = '320' if self.audio_format == 'mp3' else None
-        ydl_opts = {
-            'format': 'bestaudio/best',
-            'noplaylist': True,
-            'ffmpeg_location': get_ffmpeg_exe(),
-            'postprocessors': [{
+        ydl_opts = self._ydl_opts(
+            outtmpl=os.path.splitext(target_path)[0] + '.%(ext)s',
+            postprocessors=[{
                 'key': 'FFmpegExtractAudio',
                 'preferredcodec': self.audio_format,
                 'preferredquality': quality,
             }, {'key': 'FFmpegMetadata'}],
-            'quiet': True,
-            'no_warnings': True,
-            'no_color': True,
-        }
-        if self.enable_sponsorblock:
-            ydl_opts['sponsorblock_remove'] = {'music_offtopic', 'intro', 'outro', 'sponsor', 'preview', 'filler'}
-
-        with yt_dlp.YoutubeDL({'quiet': True, 'no_warnings': True, 'no_color': True, 'noplaylist': True}) as ydl:
-            info = ydl.extract_info(url, download=False)
-            if not info or info.get('_type') == 'playlist':
-                raise ValueError("The URL does not point to a single YouTube video.")
-            metadata = {
-                'name': info.get('title') or info.get('id') or 'Unknown',
-                'artists': [info.get('uploader') or info.get('channel') or 'YouTube'],
-            }
-            target_path = self._get_target_filename(metadata)
-            if self.skip_existing and os.path.exists(target_path) and os.path.getsize(target_path) > 100000:
-                return target_path, True
-
-        ydl_opts['outtmpl'] = os.path.splitext(target_path)[0] + '.%(ext)s'
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.extract_info(url, download=True)
+        )
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl.extract_info(url, download=True)
+        except Exception as exc:
+            raise DownloadError(str(exc) or "Download failed", track=metadata['name']) from exc
 
         if os.path.exists(target_path):
             return target_path, False
-        raise RuntimeError("YouTube audio was downloaded but the output file was not found.")
+        raise DownloadError(
+            "YouTube audio was downloaded but the output file was not found.",
+            track=metadata['name'],
+        )
 
     def search_and_download(self, metadata: Dict) -> Tuple[Optional[str], bool]:
         """
         Uses SmartAudioMatcher to pinpoint the official studio version,
         removes SponsorBlock non-music sections, and downloads it in the desired format.
-        
+
         Returns:
             Tuple[Optional[str], bool]: (download_path, is_skipped)
+
+        Raises:
+            DownloadError: the track was found but could not be written to disk.
         """
         target_path = self._get_target_filename(metadata)
 
@@ -158,40 +216,36 @@ class AudioDownloader:
 
         # 2. Pinpoint best YouTube Music / Studio audio candidate
         target_url = self.matcher.find_best_youtube_url(metadata)
-        
-        output_template = os.path.splitext(target_path)[0] + ".%(ext)s"
-        
+
         quality = '320' if self.audio_format == 'mp3' else None
-        
-        ydl_opts = {
-            'format': 'bestaudio/best',
-            'outtmpl': output_template,
-            'ffmpeg_location': get_ffmpeg_exe(),
-            'postprocessors': [{
+        ydl_opts = self._ydl_opts(
+            outtmpl=os.path.splitext(target_path)[0] + ".%(ext)s",
+            postprocessors=[{
                 'key': 'FFmpegExtractAudio',
                 'preferredcodec': self.audio_format,
                 'preferredquality': quality,
             }],
-            'quiet': True,
-            'no_warnings': True,
-        }
+        )
 
-        if self.enable_sponsorblock:
-            ydl_opts['sponsorblock_remove'] = {'music_offtopic', 'intro', 'outro', 'sponsor', 'preview', 'filler'}
-        
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 ydl.extract_info(target_url, download=True)
-                if os.path.exists(target_path):
-                    return target_path, False
-                
-                # Fallback lookup in directory
-                base = os.path.splitext(target_path)[0]
-                for ext in [self.audio_format, 'mp3', 'm4a', 'flac', 'opus']:
-                    candidate = f"{base}.{ext}"
-                    if os.path.exists(candidate):
-                        return candidate, False
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Download failed for %s: %s", metadata.get("name"), exc)
+            raise DownloadError(str(exc) or "Download failed", track=metadata.get("name")) from exc
 
-        return None, False
+        if os.path.exists(target_path):
+            return target_path, False
+
+        # yt-dlp may keep a different extension when the source is already in
+        # the requested codec; look for a sibling before giving up.
+        base = os.path.splitext(target_path)[0]
+        for ext in [self.audio_format, 'mp3', 'm4a', 'flac', 'opus']:
+            candidate = f"{base}.{ext}"
+            if os.path.exists(candidate):
+                return candidate, False
+
+        raise DownloadError(
+            "Download finished but the audio file was not found on disk.",
+            track=metadata.get("name"),
+        )

@@ -1,9 +1,12 @@
-﻿import requests
 import webbrowser
-import sys
-import os
 from typing import Tuple, Optional
+
+import requests
 from packaging import version
+
+from spotidown.logger import get_logger
+
+logger = get_logger(__name__)
 
 GITHUB_REPO = "apvcode/SpotiDown"
 API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
@@ -27,8 +30,8 @@ def check_for_updates(current_version: str) -> Tuple[bool, Optional[str], Option
             
             if tag_name and version.parse(tag_name) > version.parse(current_version):
                 return True, tag_name, html_url
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Update check failed: %s", exc)
     return False, None, None
 
 def open_release_page():

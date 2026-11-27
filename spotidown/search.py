@@ -1,6 +1,11 @@
 import requests
 from typing import List, Dict
+
 import yt_dlp
+
+from spotidown.logger import get_logger
+
+logger = get_logger(__name__)
 
 class MusicSearcher:
     ITUNES_URL = "https://itunes.apple.com/search"
@@ -40,8 +45,12 @@ class MusicSearcher:
                         "cover_url": art,
                         "display_title": f"{item.get('artistName')} - {item.get('trackName')} [dim]({item.get('collectionName')}, {release_date})[/dim]"
                     })
-        except Exception:
-            pass
+            else:
+                logger.warning("iTunes search returned HTTP %s", res.status_code)
+        except requests.RequestException as exc:
+            logger.warning("iTunes search failed: %s", exc)
+        except ValueError as exc:
+            logger.warning("iTunes search returned invalid JSON: %s", exc)
 
         # 2. Fallback to YouTube search if iTunes returned empty
         if not results:
@@ -69,7 +78,7 @@ class MusicSearcher:
                                 "cover_url": thumbnail,
                                 "display_title": f"{uploader} - {title}"
                             })
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("YouTube fallback search failed: %s", exc)
 
         return results

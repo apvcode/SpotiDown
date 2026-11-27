@@ -1,14 +1,24 @@
-﻿import requests
+﻿import json
 import re
-import json
 from typing import Dict, Optional
+
+import requests
+
 from spotidown.auth import SpotifyAuthenticator
+from spotidown.logger import get_logger
+
+logger = get_logger(__name__)
+
+REQUEST_TIMEOUT = 10
+
 
 class SpotifyClient:
     def __init__(self):
         self.headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         }
+        self.session = requests.Session()
+        self.session.headers.update(self.headers)
         self.auth = SpotifyAuthenticator()
         self.api = self.auth.get_client()
 
@@ -27,9 +37,9 @@ class SpotifyClient:
         if self.api:
             try:
                 return self._get_metadata_via_api(item_type, item_id, url)
-            except Exception as e:
-                # If API fails (maybe tokens expired or rate limit), fallback to scraper
-                pass
+            except Exception as exc:
+                # Tokens expired or rate limited: fall back to the public embed page.
+                logger.warning("Spotify API failed for %s, falling back to scraper: %s", item_id, exc)
                 
         return self._get_metadata_via_scraper(item_type, item_id, url)
 
@@ -149,7 +159,7 @@ class SpotifyClient:
             
     def _get_metadata_via_scraper(self, item_type: str, item_id: str, url: str) -> Dict:
         embed_url = f"https://open.spotify.com/embed/{item_type}/{item_id}"
-        response = requests.get(embed_url, headers=self.headers)
+        response = self.session.get(embed_url, timeout=REQUEST_TIMEOUT)
         if response.status_code != 200:
             raise Exception(f"Failed to fetch data. Status code: {response.status_code}")
             
@@ -176,7 +186,7 @@ class SpotifyClient:
             if not cover_url:
                 # Fallback to fetching oembed data
                 oembed_url = f"https://open.spotify.com/oembed?url={url}"
-                oembed_res = requests.get(oembed_url, headers=self.headers)
+                oembed_res = self.session.get(oembed_url, timeout=REQUEST_TIMEOUT)
                 if oembed_res.status_code == 200:
                     cover_url = oembed_res.json().get("thumbnail_url")
             

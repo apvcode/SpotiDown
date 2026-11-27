@@ -1,8 +1,9 @@
 import os
 import re
 import shutil
+import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import mutagen
@@ -20,10 +21,13 @@ from rich.progress import (
     MofNCompleteColumn,
 )
 
+from spotidown.logger import get_logger
 from spotidown.search import MusicSearcher
-from spotidown.downloader import AudioDownloader
+from spotidown.downloader import AudioDownloader, DownloadError
 from spotidown.tagger import AudioTagger
+from spotidown.utils import relative_backup_path
 
+logger = get_logger(__name__)
 console = Console()
 
 SUPPORTED_EXTENSIONS = {'.mp3', '.m4a', '.flac', '.opus', '.ogg', '.wav', '.wma', '.aac'}
@@ -68,11 +72,18 @@ class AudioFileInfo:
                         self.bitrate_kbps = int((size_bytes * 8) / (self.duration_sec * 1000))
 
             self._extract_tags(audio)
-            
-        except Exception:
+
+        except Exception as exc:
+            logger.warning("Could not analyze %s: %s", self.filepath, exc)
             self._fallback_filename_parse()
 
     def _extract_tags(self, audio):
+        # FLAC / Ogg keep pictures on the file object, outside the tag dict.
+        try:
+            self.has_cover = bool(getattr(audio, 'pictures', None))
+        except Exception as exc:
+            logger.debug("Could not read pictures from %s: %s", self.filepath, exc)
+
         tags = getattr(audio, 'tags', None)
         if tags is None:
             self._fallback_filename_parse()
@@ -93,7 +104,7 @@ class AudioFileInfo:
                 self.has_cover = True
 
         # MP4/M4A Tags
-        elif isinstance(tags, dict) or hasattr(tags, '__getitem__'):
+        if isinstance(tags, dict) or hasattr(tags, '__getitem__'):
             try:
                 if '©nam' in tags:
                     self.title = str(tags['©nam'][0]).strip()
@@ -110,10 +121,10 @@ class AudioFileInfo:
                 elif 'album' in tags:
                     self.album = str(tags['album'][0]).strip()
 
-                if 'covr' in tags or 'pictures' in getattr(audio, 'pictures', []):
+                if 'covr' in tags:
                     self.has_cover = True
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Could not read MP4 tags from %s: %s", self.filepath, exc)
 
         if not self.title:
             self._fallback_filename_parse()
@@ -154,21 +165,80 @@ class AudioFileInfo:
 
 
 def scan_music_directory(directory_path: str, recursive: bool = True) -> List[AudioFileInfo]:
+    """
+    List audio files under a folder.
+
+    Hidden and underscore-prefixed folders are skipped, which keeps the
+    ``_backup_low_quality`` folder out of the next run's scan.
+    """
     audio_files: List[AudioFileInfo] = []
-    path = Path(directory_path)
-    
-    if not path.exists():
+    root = Path(directory_path)
+
+    if not root.exists():
         return audio_files
 
-    generator = path.rglob('*') if recursive else path.glob('*')
-    for file in generator:
-        if file.is_file() and file.suffix.lower() in SUPPORTED_EXTENSIONS:
-            if file.name.startswith(('.', '_')):
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            d for d in dirnames if not d.startswith(('.', '_'))
+        ]
+        for filename in filenames:
+            if filename.startswith(('.', '_')):
                 continue
-            info = AudioFileInfo(str(file))
-            audio_files.append(info)
+            if Path(filename).suffix.lower() not in SUPPORTED_EXTENSIONS:
+                continue
+            audio_files.append(AudioFileInfo(os.path.join(dirpath, filename)))
+        if not recursive:
+            break
 
     return audio_files
+
+
+def _verify_new_file(
+    new_path: str, target_format: str, min_bitrate: int
+) -> Optional[str]:
+    """
+    Return a reason when the downloaded file is not actually an upgrade.
+
+    yt-dlp silently skips post-processing when a file with the target name
+    already exists, so "the function returned a path" is not proof of anything.
+    """
+    if not os.path.exists(new_path):
+        return 'File was not written to disk'
+    if os.path.getsize(new_path) == 0:
+        return 'Downloaded file is empty'
+
+    info = AudioFileInfo(new_path)
+    # Short tracks (skits, interludes) are legitimately small, so judge them by
+    # length and bitrate rather than by raw byte count.
+    if info.duration_sec <= 0 and os.path.getsize(new_path) <= 20000:
+        return 'Downloaded file is too small and has no readable audio stream'
+
+    if target_format.lower() == 'flac':
+        if not info.is_lossless:
+            return 'Downloaded file is not lossless'
+        return None
+
+    if info.bitrate_kbps is not None and info.bitrate_kbps < min_bitrate - 15:
+        return f'Downloaded file is only {info.bitrate_kbps} kbps'
+    return None
+
+
+def _backup_original(file_info: AudioFileInfo, library_root: str, backup_dir: str) -> None:
+    """Move the original file (and its .lrc) into the backup folder."""
+    source = file_info.filepath
+    target = relative_backup_path(source, library_root, backup_dir)
+    if os.path.abspath(source) == os.path.abspath(target):
+        return
+
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    shutil.move(source, target)
+
+    lrc_source = os.path.splitext(source)[0] + '.lrc'
+    if os.path.exists(lrc_source):
+        try:
+            shutil.move(lrc_source, os.path.splitext(target)[0] + '.lrc')
+        except OSError as exc:
+            logger.warning('Could not back up lyrics for %s: %s', source, exc)
 
 
 def upgrade_single_track(
@@ -177,44 +247,88 @@ def upgrade_single_track(
     output_dir: str,
     backup_dir: Optional[str] = None,
     smart_folders: bool = False,
-    enable_sponsorblock: bool = True
+    enable_sponsorblock: bool = True,
+    min_bitrate: int = 320,
 ) -> Tuple[bool, str]:
-    searcher = MusicSearcher()
-    results = searcher.search(file_info.search_query, limit=1)
+    """
+    Replace one low-quality file with a fresh download.
+
+    The download goes into a temporary folder inside the library, is verified,
+    and only then replaces the original. A failed download therefore never
+    touches the user's file.
+    """
+    results = MusicSearcher().search(file_info.search_query, limit=1)
     if not results:
         return False, 'Not found online'
 
     meta = results[0]
-    downloader = AudioDownloader(
-        output_dir=output_dir,
-        audio_format=target_format,
-        enable_sponsorblock=enable_sponsorblock,
-        skip_existing=False,
-        smart_folders=smart_folders
-    )
-    tagger = AudioTagger()
+    original_path = file_info.filepath
+    original_duration = file_info.duration_sec
+    library_root = os.path.abspath(output_dir)
 
-    new_filepath, is_skipped = downloader.search_and_download(meta)
-    if new_filepath and os.path.exists(new_filepath):
-        tagger.tag_file(new_filepath, meta, fetch_lyrics=True)
+    tmp_dir = tempfile.mkdtemp(prefix='.spotidown_tmp_', dir=library_root)
+    try:
+        downloader = AudioDownloader(
+            output_dir=tmp_dir,
+            audio_format=target_format,
+            enable_sponsorblock=enable_sponsorblock,
+            skip_existing=False,
+            # Build Artist/Album inside the temp folder, then cut that prefix off.
+            smart_folders=smart_folders,
+        )
+        try:
+            new_filepath, _ = downloader.search_and_download(meta)
+        except DownloadError as exc:
+            logger.warning('Upgrade download failed for %s: %s', file_info.display_name, exc)
+            return False, f'Download failed: {exc}'
 
-        if backup_dir and os.path.exists(file_info.filepath):
+        if not new_filepath:
+            return False, 'Download failed'
+
+        AudioTagger().tag_file(new_filepath, meta, fetch_lyrics=True)
+
+        problem = _verify_new_file(new_filepath, target_format, min_bitrate)
+        if problem:
+            logger.warning('Rejected download for %s: %s', file_info.display_name, problem)
+            return False, problem
+
+        new_info = AudioFileInfo(new_filepath)
+        if original_duration > 0 and new_info.duration_sec > 0:
+            ratio = abs(new_info.duration_sec - original_duration) / original_duration
+            if ratio > 0.25 and abs(new_info.duration_sec - original_duration) > 20:
+                logger.warning(
+                    'Duration mismatch for %s: %.0fs -> %.0fs',
+                    file_info.display_name, original_duration, new_info.duration_sec,
+                )
+
+        if backup_dir and os.path.exists(original_path):
             try:
-                os.makedirs(backup_dir, exist_ok=True)
-                backup_target = os.path.join(backup_dir, file_info.filename)
-                if os.path.abspath(file_info.filepath) != os.path.abspath(backup_target):
-                    shutil.move(file_info.filepath, backup_target)
-            except Exception:
-                pass
-        elif output_dir == os.path.dirname(file_info.filepath) and os.path.abspath(file_info.filepath) != os.path.abspath(new_filepath):
-            try:
-                os.remove(file_info.filepath)
-            except Exception:
-                pass
+                _backup_original(file_info, library_root, backup_dir)
+            except OSError as exc:
+                logger.error('Could not back up %s, keeping the original: %s', original_path, exc)
+                return False, f'Backup failed: {exc}'
 
+        # Move the verified download into place.
+        if smart_folders:
+            destination = os.path.join(
+                library_root, os.path.relpath(new_filepath, tmp_dir)
+            )
+            os.makedirs(os.path.dirname(destination), exist_ok=True)
+        else:
+            destination = original_path
+        os.replace(new_filepath, destination)
+
+        lrc_tmp = os.path.splitext(new_filepath)[0] + '.lrc'
+        if os.path.exists(lrc_tmp):
+            try:
+                shutil.move(lrc_tmp, os.path.splitext(destination)[0] + '.lrc')
+            except OSError as exc:
+                logger.warning('Could not move lyrics for %s: %s', destination, exc)
+
+        logger.info('Upgraded %s -> %s', file_info.display_name, destination)
         return True, 'Upgraded successfully'
-
-    return False, 'Download failed'
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def run_library_upgrader(
@@ -305,7 +419,8 @@ def run_library_upgrader(
                     directory_path,
                     backup_dir,
                     smart_folders,
-                    enable_sponsorblock
+                    enable_sponsorblock,
+                    min_bitrate,
                 ): f
                 for f in to_upgrade
             }

@@ -1,6 +1,11 @@
 ﻿import re
-from typing import Dict, List, Optional
+from typing import Dict
+
 import yt_dlp
+
+from spotidown.logger import get_logger
+
+logger = get_logger(__name__)
 
 class SmartAudioMatcher:
     """
@@ -101,8 +106,8 @@ class SmartAudioMatcher:
                             if v_id and v_id not in seen_ids:
                                 seen_ids.add(v_id)
                                 all_candidates.append(entry)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("YouTube search failed for '%s': %s", q, exc)
                 if len(all_candidates) >= 5:
                     break
 

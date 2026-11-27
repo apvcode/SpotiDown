@@ -1,6 +1,10 @@
 import requests
 from typing import Dict, Optional
 
+from spotidown.logger import get_logger
+
+logger = get_logger(__name__)
+
 class LyricsFetcher:
     BASE_URL = "https://lrclib.net/api"
 
@@ -49,7 +53,9 @@ class LyricsFetcher:
                         "synced": best.get("syncedLyrics"),
                         "plain": best.get("plainLyrics")
                     }
-        except Exception:
-            pass
+        except requests.RequestException as exc:
+            logger.warning("Lyrics lookup failed: %s", exc)
+        except ValueError as exc:
+            logger.warning("Lyrics response was not valid JSON: %s", exc)
 
         return None
