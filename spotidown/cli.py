@@ -4,7 +4,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 if sys.platform == "win32":
     try:
@@ -31,6 +31,12 @@ from rich.status import Status
 from rich.table import Table
 
 from spotidown import __author__, __github__, __version__
+from spotidown.batch import (
+    BatchInputError,
+    describe_plan,
+    read_target_list,
+    summarize_dry_run,
+)
 from spotidown.config import DEFAULT_CONFIG, load_config, save_config
 from spotidown.downloader import (
     SUPPORTED_FORMATS,
@@ -259,9 +265,150 @@ def download_batch_parallel(
 # DIRECT CLI COMMANDS
 # -----------------------------------------------------------------------------
 
+def download_target(
+    target: str,
+    *,
+    output_dir: str,
+    audio_format: str,
+    enable_sponsorblock: bool,
+    skip_existing: bool,
+    smart_folders: bool,
+    threads: int,
+) -> bool:
+    """
+    Resolve one target (YouTube URL, Spotify URL or search query) and download it.
+
+    Returns True when nothing failed, so batch mode can keep a tally.
+    """
+    if is_youtube_video_url(target):
+        download_youtube_video(
+            target, output_dir, audio_format,
+            enable_sponsorblock, skip_existing, smart_folders,
+        )
+        return True
+
+    if "spotify.com" in target:
+        try:
+            with Status("[cyan]Fetching Spotify metadata...", spinner="dots", console=console):
+                metadata = SpotifyClient().get_metadata(target)
+        except Exception as exc:
+            logger.warning("Spotify metadata failed for %s: %s", target, exc)
+            console.print(f"[red]❌ Could not read {target}: {exc}[/red]")
+            return False
+
+        item_type = metadata["type"]
+        if item_type == "track":
+            tracks_to_download = [metadata]
+        else:
+            tracks_to_download = metadata.get("tracks", [])
+            output_dir = collection_output_dir(output_dir, metadata["name"], smart_folders)
+            os.makedirs(output_dir, exist_ok=True)
+            console.print(
+                f"[bold white]{item_type.capitalize()}: {metadata['name']}[/bold white] "
+                f"💿 ({len(tracks_to_download)} tracks)"
+            )
+    else:
+        with Status(f"[cyan]Searching for '{target}'...", spinner="dots", console=console):
+            results = MusicSearcher().search(target, limit=1)
+        if not results:
+            console.print(f"[red]❌ Track not found: '{target}'[/red]")
+            return False
+        tracks_to_download = [results[0]]
+
+    if len(tracks_to_download) == 1:
+        track = tracks_to_download[0]
+        with Status(
+            f"[cyan]Downloading '{track['name']}' [{audio_format.upper()}]...",
+            spinner="bouncingBar", console=console,
+        ):
+            downloader = AudioDownloader(
+                output_dir=output_dir,
+                audio_format=audio_format,
+                enable_sponsorblock=enable_sponsorblock,
+                skip_existing=skip_existing,
+                smart_folders=smart_folders,
+            )
+            result = process_single_track(track, downloader, AudioTagger())
+        print_download_result(
+            result.path or output_dir,
+            skipped=result.skipped,
+            title=track.get("name"),
+            error=result.error,
+        )
+        return result.success or result.skipped
+
+    download_batch_parallel(
+        tracks=tracks_to_download,
+        output_dir=output_dir,
+        audio_format=audio_format,
+        enable_sponsorblock=enable_sponsorblock,
+        skip_existing=skip_existing,
+        smart_folders=smart_folders,
+        max_workers=threads,
+    )
+    return True
+
+
+def _run_target_list(
+    targets: List[str],
+    dry_run: bool,
+    audio_format: str,
+    output_dir: str,
+    enable_sponsorblock: bool,
+    skip_existing: bool,
+    smart_folders: bool,
+    threads: int,
+) -> None:
+    """Handle a --list file: dry-run summary, or one target after another."""
+    if dry_run:
+        lines = [
+            describe_plan(
+                target,
+                is_youtube=is_youtube_video_url(target),
+                is_spotify="spotify.com" in target,
+                output_dir=output_dir,
+                fmt=audio_format,
+                smart_folders=smart_folders,
+            )
+            for target in targets
+        ]
+        summarize_dry_run(targets, lines)
+        return
+
+    failed: List[str] = []
+    for index, target in enumerate(targets, 1):
+        console.print(f"\n[bold cyan]({index}/{len(targets)})[/bold cyan] {target}")
+        if not download_target(
+            target,
+            output_dir=output_dir,
+            audio_format=audio_format,
+            enable_sponsorblock=enable_sponsorblock,
+            skip_existing=skip_existing,
+            smart_folders=smart_folders,
+            threads=threads,
+        ):
+            failed.append(target)
+
+    ok_count = len(targets) - len(failed)
+    message = f"[bold green]Batch finished[/bold green] — ok: {ok_count}/{len(targets)}"
+    if failed:
+        message += "\n[red]Failed:[/red]\n" + "\n".join(f"  - {t}" for t in failed)
+    console.print(Panel.fit(message, border_style="green" if not failed else "yellow"))
+    if failed:
+        raise typer.Exit(1)
+
+
 @app.command("download")
 def download_cli(
-    target: str = typer.Argument(..., help="Spotify/YouTube video URL or song name to search"),
+    target: Optional[str] = typer.Argument(
+        None, help="Spotify/YouTube video URL or song name to search"
+    ),
+    list_file: Optional[str] = typer.Option(
+        None, "--list", "-l", help="File with one URL or search query per line"
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Show what would be downloaded, download nothing"
+    ),
     format: str = typer.Option(
         "mp3", "--format", "-f",
         help="Audio format: " + ", ".join(SUPPORTED_FORMATS),
@@ -277,65 +424,45 @@ def download_cli(
     format = parse_audio_format(format)
     output_dir = output or get_default_downloads()
 
-    if is_youtube_video_url(target):
-        download_youtube_video(target, output_dir, format, sponsorblock, skip_existing, smart_folders)
+    if list_file:
+        try:
+            targets = read_target_list(list_file)
+        except BatchInputError as exc:
+            console.print(f"[red]❌ {exc}[/red]")
+            raise typer.Exit(1) from exc
+        if not targets:
+            console.print(f"[yellow]Nothing to do: {list_file} has no entries.[/yellow]")
+            return
+        _run_target_list(targets, dry_run, format, output_dir, sponsorblock,
+                         skip_existing, smart_folders, threads)
         return
 
-    # Check if target is a Spotify URL
-    if "spotify.com" in target:
-        with Status("[cyan]Fetching Spotify metadata...", spinner="dots", console=console):
-            client = SpotifyClient()
-            metadata = client.get_metadata(target)
+    if not target:
+        console.print("[red]❌ Provide a URL, a search query or --list FILE.[/red]")
+        raise typer.Exit(1)
 
-        item_type = metadata["type"]
-        if item_type == "track":
-            tracks_to_download = [metadata]
-        else:
-            item_type_str = item_type.capitalize()
-            tracks_to_download = metadata.get("tracks", [])
-            # Only append album directory if NOT using smart folders to avoid duplicate nesting
-            output_dir = collection_output_dir(output_dir, metadata["name"], smart_folders)
-            os.makedirs(output_dir, exist_ok=True)
-            console.print(f"[bold white]{item_type_str}: {metadata['name']}[/bold white] 💿 ({len(tracks_to_download)} tracks)")
-    else:
-        # Search query
-        with Status(f"[cyan]Searching for '{target}'...", spinner="dots", console=console):
-            searcher = MusicSearcher()
-            results = searcher.search(target, limit=1)
-        if not results:
-            console.print(f"[red]❌ Track not found: '{target}'[/red]")
-            raise typer.Exit(1)
-        tracks_to_download = [results[0]]
-
-    if len(tracks_to_download) == 1:
-        track = tracks_to_download[0]
-        with Status(f"[cyan]Downloading '{track['name']}' [{format.upper()}]...", spinner="bouncingBar", console=console):
-            downloader = AudioDownloader(
+    if dry_run:
+        summarize_dry_run([target], [
+            describe_plan(
+                target,
+                is_youtube=is_youtube_video_url(target),
+                is_spotify="spotify.com" in target,
                 output_dir=output_dir,
-                audio_format=format,
-                enable_sponsorblock=sponsorblock,
-                skip_existing=skip_existing,
-                smart_folders=smart_folders
+                fmt=format,
+                smart_folders=smart_folders,
             )
-            tagger = AudioTagger()
-            result = process_single_track(track, downloader, tagger)
+        ])
+        return
 
-        print_download_result(
-            result.path or output_dir,
-            skipped=result.skipped,
-            title=track.get("name"),
-            error=result.error,
-        )
-    else:
-        download_batch_parallel(
-            tracks=tracks_to_download,
-            output_dir=output_dir,
-            audio_format=format,
-            enable_sponsorblock=sponsorblock,
-            skip_existing=skip_existing,
-            smart_folders=smart_folders,
-            max_workers=threads
-        )
+    download_target(
+        target,
+        output_dir=output_dir,
+        audio_format=format,
+        enable_sponsorblock=sponsorblock,
+        skip_existing=skip_existing,
+        smart_folders=smart_folders,
+        threads=threads,
+    )
 
 @app.command("search")
 def search_cli(query: str = typer.Argument(..., help="Search query for songs")):
@@ -385,6 +512,10 @@ def upgrade_cli(
     smart_folders: bool = typer.Option(False, "--smart-folders", help="Organize upgraded songs into Artist/Album folders"),
     threads: int = typer.Option(3, "--threads", "-t", min=1, max=16, help="Parallel download threads"),
     sponsorblock: bool = typer.Option(True, help="Enable SponsorBlock audio cleanup"),
+    retag_only: bool = typer.Option(
+        False, "--retag-only",
+        help="Only fix tags/cover art, never re-download a track whose audio is already good",
+    ),
 ):
     """Scan a local music folder and automatically upgrade low-quality tracks to 320kbps/FLAC with HD covers & lyrics."""
     from spotidown.upgrader import run_library_upgrader
@@ -395,7 +526,8 @@ def upgrade_cli(
         backup=backup,
         smart_folders=smart_folders,
         threads=threads,
-        enable_sponsorblock=sponsorblock
+        enable_sponsorblock=sponsorblock,
+        retag_only=retag_only,
     )
 
 @app.command("update")

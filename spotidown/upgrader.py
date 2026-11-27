@@ -152,16 +152,26 @@ class AudioFileInfo:
         return self.display_name
 
     def needs_upgrade(self, target_format: str, min_bitrate: int = 320) -> bool:
+        """True when the audio itself is below the target quality."""
+        if self.needs_upgrade_audio(target_format, min_bitrate):
+            return True
+        return not self.has_cover or not self.artist
+
+    def needs_retag(self, target_format: str, min_bitrate: int = 320) -> bool:
+        """
+        True when the audio is already good but the tags or cover are missing.
+
+        Retagging rewrites metadata in place instead of re-downloading the
+        track, so a 320 kbps file without a cover is not downloaded again.
+        """
+        audio_is_good = not self.needs_upgrade_audio(target_format, min_bitrate)
+        return audio_is_good and (not self.has_cover or not self.artist or not self.title)
+
+    def needs_upgrade_audio(self, target_format: str, min_bitrate: int = 320) -> bool:
+        """Only the audio quality part of needs_upgrade()."""
         if target_format.lower() == 'flac' and not self.is_lossless:
             return True
-
-        if self.bitrate_kbps and self.bitrate_kbps < (min_bitrate - 15):
-            return True
-
-        if not self.has_cover or not self.artist:
-            return True
-
-        return False
+        return bool(self.bitrate_kbps and self.bitrate_kbps < (min_bitrate - 15))
 
 
 def scan_music_directory(directory_path: str, recursive: bool = True) -> List[AudioFileInfo]:
@@ -239,6 +249,27 @@ def _backup_original(file_info: AudioFileInfo, library_root: str, backup_dir: st
             shutil.move(lrc_source, os.path.splitext(target)[0] + '.lrc')
         except OSError as exc:
             logger.warning('Could not back up lyrics for %s: %s', source, exc)
+
+
+def retag_single_track(file_info: AudioFileInfo, target_format: str) -> Tuple[bool, str]:
+    """
+    Rewrite tags and cover art for a file whose audio is already good.
+
+    Nothing is downloaded: the metadata comes from the search results and is
+    written into the existing file.
+    """
+    results = MusicSearcher().search(file_info.search_query, limit=1)
+    if not results:
+        return False, 'Not found online'
+
+    meta = results[0]
+    if not AudioTagger().tag_file(file_info.filepath, meta, fetch_lyrics=True):
+        return False, 'Tagging failed'
+
+    info = AudioFileInfo(file_info.filepath)
+    if not info.has_cover:
+        return False, 'Cover was not written'
+    return True, 'Tags and cover updated'
 
 
 def upgrade_single_track(
@@ -331,6 +362,34 @@ def upgrade_single_track(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def _retag_tracks(files: List[AudioFileInfo], target_format: str, threads: int) -> None:
+    """Rewrite tags for files whose audio is already good enough."""
+    console.print(f'\n[magenta]🏷️ Updating tags only for {len(files)} tracks...[/magenta]')
+    ok = 0
+    failed = 0
+    with ThreadPoolExecutor(max_workers=threads) as executor:
+        future_to_file = {
+            executor.submit(retag_single_track, f, target_format): f for f in files
+        }
+        for future in as_completed(future_to_file):
+            file_info = future_to_file[future]
+            try:
+                success, msg = future.result()
+            except Exception as exc:
+                logger.exception('Retag crashed on %s', file_info.display_name)
+                success, msg = False, str(exc)
+            if success:
+                ok += 1
+            else:
+                failed += 1
+                console.print(f'[yellow]⚠️ {file_info.display_name}: {msg}[/yellow]')
+
+    message = f'[bold magenta]Tags updated:[/bold magenta] {ok}'
+    if failed:
+        message += f' | [yellow]failed: {failed}[/yellow]'
+    console.print(Panel.fit(message, border_style='magenta'))
+
+
 def run_library_upgrader(
     directory_path: str,
     target_format: str = 'mp3',
@@ -338,7 +397,8 @@ def run_library_upgrader(
     backup: bool = True,
     smart_folders: bool = False,
     threads: int = 3,
-    enable_sponsorblock: bool = True
+    enable_sponsorblock: bool = True,
+    retag_only: bool = False,
 ):
     console.print(f'[bold cyan]🔍 Scanning directory:[/bold cyan] [yellow]{directory_path}[/yellow]...')
 
@@ -348,11 +408,16 @@ def run_library_upgrader(
         return
 
     to_upgrade: List[AudioFileInfo] = []
+    to_retag: List[AudioFileInfo] = []
     already_good: List[AudioFileInfo] = []
 
     for f in files:
-        if f.needs_upgrade(target_format, min_bitrate):
+        if f.needs_upgrade_audio(target_format, min_bitrate):
+            # The audio itself is below target: a real re-download is needed.
             to_upgrade.append(f)
+        elif f.needs_retag(target_format, min_bitrate):
+            # Audio is fine, only tags or the cover are missing.
+            (to_retag if retag_only else to_upgrade).append(f)
         else:
             already_good.append(f)
 
@@ -370,6 +435,8 @@ def run_library_upgrader(
 
         if f in to_upgrade:
             action_display = f'[bold green]⬆️ Upgrade to {target_format.upper()}[/bold green]'
+        elif f in to_retag:
+            action_display = '[bold magenta]🏷️ Tags only[/bold magenta]'
         else:
             action_display = '[dim cyan]✔ Already High Quality[/dim cyan]'
 
@@ -382,14 +449,18 @@ def run_library_upgrader(
     console.print(Panel.fit(
         f'📊 [bold]Summary:[/bold]\n'
         f'• Total tracks: [bold white]{len(files)}[/bold white]\n'
-        f'• Tracks needing upgrade / tags: [bold yellow]{len(to_upgrade)}[/bold yellow]\n'
+        f'• Tracks needing upgrade: [bold yellow]{len(to_upgrade)}[/bold yellow]\n'
         f'• Already high quality (≥{min_bitrate}kbps): [bold green]{len(already_good)}[/bold green]\n'
         f"• Target format: [bold cyan]{target_format.upper()}[/bold cyan] ({'320 kbps' if target_format=='mp3' else 'Lossless'})",
         border_style='green'
     ))
 
+    if to_retag:
+        _retag_tracks(to_retag, target_format, threads)
+
     if not to_upgrade:
-        console.print('[bold green]🎉 All tracks in your library are already in top quality![/bold green]')
+        if not to_retag:
+            console.print('[bold green]🎉 All tracks in your library are already in top quality![/bold green]')
         return
 
     backup_dir = os.path.join(directory_path, '_backup_low_quality') if backup else None

@@ -140,6 +140,15 @@ python main.py download "https://open.spotify.com/album/41MnTivkwTO3UUJ8DrqEJJ" 
 # Upgrade an existing music folder to 320kbps MP3 / FLAC
 python main.py upgrade "C:\MyMusic" --format flac --backup
 
+# Fix only tags and covers, never re-download a track that sounds good already
+python main.py upgrade "C:\MyMusic" --retag-only
+
+# Download a whole list of URLs and queries (one per line, # starts a comment)
+python main.py download --list tracks.txt --format flac --smart-folders
+
+# Show what would be downloaded without writing anything
+python main.py download --list tracks.txt --dry-run
+
 # Download by song title directly (without link)
 python main.py download "Daft Punk Get Lucky" --format m4a
 
@@ -329,6 +338,15 @@ python main.py download "https://open.spotify.com/album/41MnTivkwTO3UUJ8DrqEJJ" 
 
 # Апгрейд старой папки с музыкой до FLAC/320kbps с бэкапом
 python main.py upgrade "C:\МояМузыка" --format flac --backup
+
+# Только обновить теги и обложки, не перекачивая треки с хорошим звуком
+python main.py upgrade "C:\МояМузыка" --retag-only
+
+# Скачать список ссылок и запросов (по одному на строку, # — комментарий)
+python main.py download --list tracks.txt --format flac --smart-folders
+
+# Показать план загрузки, ничего не скачивая
+python main.py download --list tracks.txt --dry-run
 
 # Скачать песню по названию (без ссылки)
 python main.py download "Oliver Tree Life Goes On" --format m4a

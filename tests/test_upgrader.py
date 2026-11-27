@@ -116,3 +116,38 @@ class TestVerifyNewFile:
     def test_accepts_flac(self, tmp_audio):
         path = tmp_audio("ok.flac", codec="flac", seconds=8)
         assert _verify_new_file(path, "flac", 320) is None
+
+
+class TestRetagOnly:
+    """Audio that is already good must be retagged, not downloaded again."""
+
+    def _tagged(self, path, cover: bool):
+        from mutagen.id3 import APIC, ID3, TIT2, TPE1
+
+        tags = ID3()
+        tags.add(TIT2(encoding=3, text="Song"))
+        tags.add(TPE1(encoding=3, text="Artist"))
+        if cover:
+            tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="Cover",
+                          data=b"\xff\xd8\xff" + b"0" * 100))
+        tags.save(path)
+        return path
+
+    def test_good_audio_without_cover_needs_retag_only(self, tmp_audio):
+        path = self._tagged(tmp_audio("good.mp3", bitrate="320k", seconds=8), cover=False)
+        info = AudioFileInfo(path)
+        assert info.needs_upgrade_audio("mp3", 320) is False
+        assert info.needs_retag("mp3", 320) is True
+
+    def test_good_audio_with_cover_is_untouched(self, tmp_audio):
+        path = self._tagged(tmp_audio("full.mp3", bitrate="320k", seconds=8), cover=True)
+        info = AudioFileInfo(path)
+        assert info.needs_upgrade("mp3", 320) is False
+        assert info.needs_retag("mp3", 320) is False
+
+    def test_low_audio_is_not_retag_only(self, tmp_audio):
+        path = self._tagged(tmp_audio("low.mp3", bitrate="128k", seconds=8), cover=False)
+        info = AudioFileInfo(path)
+        assert info.needs_upgrade_audio("mp3", 320) is True
+        # A real upgrade is needed, so retag must not claim it can fix it.
+        assert info.needs_retag("mp3", 320) is False
