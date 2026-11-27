@@ -117,11 +117,11 @@ SpotiDown.exe
 ```
 
 Interactive options include:
-* 🔍 **Search and download a track**
-* 🔗 **Download from Spotify or YouTube URL** (Spotify track/album/artist/playlist or a single YouTube video)
-* 🩺 **Upgrade Local Music Library (Auto-Replace Low Quality)**
-* 🤖 **Start Telegram Bot**
-* ⚙️ **Settings:** Change formats (`MP3`, `FLAC`, `M4A`, `OPUS`), toggle SponsorBlock, Smart Folders, Spotify Auth, Update check.
+* **Search and download a track**
+* **Download from Spotify or YouTube URL** (Spotify track/album/artist/playlist or a single YouTube video)
+* **Upgrade Local Music Library (Auto-Replace Low Quality)**
+* **Start Telegram Bot**
+* **Settings:** change format (`MP3`, `FLAC`, `M4A`, `OPUS`), toggle SponsorBlock, Smart Folders, Spotify Auth, update check.
 
 ---
 
@@ -303,11 +303,12 @@ python -m venv venv
 # Linux / macOS:
 # source venv/bin/activate
 
-# 3. Установите зависимости
-pip install -r requirements.txt
+# 3. Установите SpotiDown (добавляет команду `spotidown`)
+pip install -e .
 
 # 4. Запустите SpotiDown
-python main.py
+spotidown
+# или: python main.py
 ```
 
 ---
@@ -321,6 +322,14 @@ python main.py
 # или exe-файл:
 SpotiDown.exe
 ```
+
+Пункты меню:
+* **Search and download a track** — поиск и загрузка трека
+* **Download from Spotify or YouTube URL** — ссылка на Spotify (трек/альбом/артист/плейлист) или видео YouTube
+* **Upgrade Local Music Library (Auto-Replace Low Quality)** — апгрейд качества локальной фонотеки
+* **Start Telegram Bot** — запуск бота
+* **Settings** — формат (`MP3`, `FLAC`, `M4A`, `OPUS`), SponsorBlock, Smart Folders, Spotify Auth, проверка обновлений
+* **Exit** — выход
 
 ---
 

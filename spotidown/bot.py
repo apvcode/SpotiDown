@@ -33,7 +33,7 @@ def run_telegram_bot(token: str, output_dir: str, cleanup: bool = False):
     def send_welcome(message):
         bot.reply_to(
             message,
-            "Welcome to SpotiDown Bot! 🎵\nSend me a Spotify track URL to download it.",
+            "Welcome to SpotiDown Bot!\nSend me a Spotify track URL to download it.",
         )
 
     @bot.message_handler(content_types=['text'])
@@ -48,7 +48,7 @@ def run_telegram_bot(token: str, output_dir: str, cleanup: bool = False):
             )
             return
 
-        status = bot.reply_to(message, "⏳ Fetching metadata...")
+        status = bot.reply_to(message, "Fetching metadata...")
         chat_id, message_id = status.chat.id, status.message_id
         download_path = None
 
@@ -63,7 +63,7 @@ def run_telegram_bot(token: str, output_dir: str, cleanup: bool = False):
             artists = ", ".join(metadata.get("artists") or ["Unknown"])
             _edit_safely(
                 bot, chat_id, message_id,
-                f"🎵 Found: <b>{_esc(artists)} - {_esc(title)}</b>\n⬇️ Downloading...",
+                f"Found: <b>{_esc(artists)} - {_esc(title)}</b>\nDownloading...",
             )
 
             downloader = AudioDownloader(
@@ -74,22 +74,22 @@ def run_telegram_bot(token: str, output_dir: str, cleanup: bool = False):
             )
             download_path, _ = downloader.search_and_download(metadata)
             if not download_path or not os.path.exists(download_path):
-                _edit_safely(bot, chat_id, message_id, "❌ Failed to download the track.")
+                _edit_safely(bot, chat_id, message_id, "Failed to download the track.")
                 return
 
             AudioTagger().tag_file(download_path, metadata, fetch_lyrics=True)
             _edit_safely(bot, chat_id, message_id,
-                         "✅ Download complete! Uploading to Telegram...")
+                         "Download complete, uploading to Telegram...")
 
             with open(download_path, "rb") as audio:
                 bot.send_audio(chat_id, audio, title=title[:64], performer=artists[:64])
-            _edit_safely(bot, chat_id, message_id, "✅ Sent!")
+            _edit_safely(bot, chat_id, message_id, "Sent.")
         except DownloadError as exc:
             logger.warning("Bot download failed: %s", exc)
-            _edit_safely(bot, chat_id, message_id, f"❌ Download failed: {_esc(exc)}")
+            _edit_safely(bot, chat_id, message_id, f"Download failed: {_esc(exc)}")
         except Exception as exc:
             logger.exception("Bot handler crashed")
-            _edit_safely(bot, chat_id, message_id, f"❌ Error: {_esc(exc)}")
+            _edit_safely(bot, chat_id, message_id, f"Error: {_esc(exc)}")
         finally:
             # The bot runs on a server: keep the disk from filling up with copies.
             if cleanup and download_path and os.path.exists(download_path):
@@ -101,5 +101,5 @@ def run_telegram_bot(token: str, output_dir: str, cleanup: bool = False):
                 except OSError as exc:
                     logger.warning("Could not delete %s: %s", download_path, exc)
 
-    console.print("[bold green]🤖 Telegram Bot is running! Send a link to your bot.[/bold green]")
+    console.print("[bold green]Telegram bot is running. Send a link to your bot.[/bold green]")
     bot.infinity_polling()

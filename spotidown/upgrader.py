@@ -364,7 +364,7 @@ def upgrade_single_track(
 
 def _retag_tracks(files: List[AudioFileInfo], target_format: str, threads: int) -> None:
     """Rewrite tags for files whose audio is already good enough."""
-    console.print(f'\n[magenta]🏷️ Updating tags only for {len(files)} tracks...[/magenta]')
+    console.print(f'\n[magenta]Updating tags only for {len(files)} tracks...[/magenta]')
     ok = 0
     failed = 0
     with ThreadPoolExecutor(max_workers=threads) as executor:
@@ -382,7 +382,7 @@ def _retag_tracks(files: List[AudioFileInfo], target_format: str, threads: int) 
                 ok += 1
             else:
                 failed += 1
-                console.print(f'[yellow]⚠️ {file_info.display_name}: {msg}[/yellow]')
+                console.print(f'[yellow]skip: {file_info.display_name}: {msg}[/yellow]')
 
     message = f'[bold magenta]Tags updated:[/bold magenta] {ok}'
     if failed:
@@ -400,11 +400,11 @@ def run_library_upgrader(
     enable_sponsorblock: bool = True,
     retag_only: bool = False,
 ):
-    console.print(f'[bold cyan]🔍 Scanning directory:[/bold cyan] [yellow]{directory_path}[/yellow]...')
+    console.print(f'[bold cyan]Scanning directory:[/bold cyan] [yellow]{directory_path}[/yellow]...')
 
     files = scan_music_directory(directory_path)
     if not files:
-        console.print('[red]❌ No audio files found in the specified directory.[/red]')
+        console.print('[red]No audio files found in the specified directory.[/red]')
         return
 
     to_upgrade: List[AudioFileInfo] = []
@@ -421,7 +421,7 @@ def run_library_upgrader(
         else:
             already_good.append(f)
 
-    table = Table(title=f'📊 Library Quality Diagnostic ({len(files)} files found)', border_style='cyan')
+    table = Table(title=f'Library Quality Diagnostic ({len(files)} files found)', border_style='cyan')
     table.add_column('File / Song', style='bold white')
     table.add_column('Current Quality', style='yellow')
     table.add_column('Cover / Tags', style='magenta')
@@ -431,14 +431,14 @@ def run_library_upgrader(
         bitrate_str = f'{f.bitrate_kbps} kbps' if f.bitrate_kbps else 'Unknown'
         lossless_str = ' (Lossless)' if f.is_lossless else ''
         quality_display = f'{f.extension.upper()} • {bitrate_str}{lossless_str}'
-        tags_display = '✅ Complete' if (f.has_cover and f.artist) else '⚠️ Low/Missing'
+        tags_display = 'Complete' if (f.has_cover and f.artist) else 'Missing'
 
         if f in to_upgrade:
-            action_display = f'[bold green]⬆️ Upgrade to {target_format.upper()}[/bold green]'
+            action_display = f'[bold green]Upgrade to {target_format.upper()}[/bold green]'
         elif f in to_retag:
-            action_display = '[bold magenta]🏷️ Tags only[/bold magenta]'
+            action_display = '[bold magenta]Tags only[/bold magenta]'
         else:
-            action_display = '[dim cyan]✔ Already High Quality[/dim cyan]'
+            action_display = '[dim cyan]Already high quality[/dim cyan]'
 
         table.add_row(f.display_name[:35], quality_display, tags_display, action_display)
 
@@ -447,7 +447,7 @@ def run_library_upgrader(
         console.print(f'[dim]... and {len(files) - 15} more audio files.[/dim]')
 
     console.print(Panel.fit(
-        f'📊 [bold]Summary:[/bold]\n'
+        f'[bold]Summary[/bold]\n'
         f'• Total tracks: [bold white]{len(files)}[/bold white]\n'
         f'• Tracks needing upgrade: [bold yellow]{len(to_upgrade)}[/bold yellow]\n'
         f'• Already high quality (≥{min_bitrate}kbps): [bold green]{len(already_good)}[/bold green]\n'
@@ -460,7 +460,7 @@ def run_library_upgrader(
 
     if not to_upgrade:
         if not to_retag:
-            console.print('[bold green]🎉 All tracks in your library are already in top quality![/bold green]')
+            console.print('[bold green]All tracks in your library are already in top quality.[/bold green]')
         return
 
     backup_dir = os.path.join(directory_path, '_backup_low_quality') if backup else None
@@ -468,7 +468,7 @@ def run_library_upgrader(
     success_count = 0
     failed_count = 0
 
-    console.print(f'\n[cyan]⚡ Starting library upgrade ({len(to_upgrade)} tracks, {threads} threads)...[/cyan]')
+    console.print(f'\n[cyan]Starting library upgrade: {len(to_upgrade)} tracks, {threads} threads[/cyan]')
 
     with Progress(
         SpinnerColumn(),
@@ -504,21 +504,21 @@ def run_library_upgrader(
                         success_count += 1
                     else:
                         failed_count += 1
-                        console.print(f'[yellow]⚠️ {file_info.display_name}: {msg}[/yellow]')
+                        console.print(f'[yellow]skip: {file_info.display_name}: {msg}[/yellow]')
                 except Exception as e:
                     failed_count += 1
-                    console.print(f'[red]❌ Error on {file_info.display_name}: {e}[/red]')
+                    console.print(f'[red]Error on {file_info.display_name}: {e}[/red]')
                 finally:
                     progress.advance(main_task)
 
     res_msg = (
         f'[bold green]Library Upgrade Complete![/bold green]\n'
-        f'✅ Upgraded to high quality: [green]{success_count}[/green]\n'
-        f'⏩ Already high quality (kept): [cyan]{len(already_good)}[/cyan]'
+        f'✓ Upgraded to high quality: [green]{success_count}[/green]\n'
+        f'  Already high quality (kept): [cyan]{len(already_good)}[/cyan]'
     )
     if failed_count > 0:
-        res_msg += f'\n⚠️ Skipped / Not found: [yellow]{failed_count}[/yellow]'
+        res_msg += f'\n  Skipped or not found: [yellow]{failed_count}[/yellow]'
     if backup and success_count > 0:
-        res_msg += f'\n📁 Original low-quality files backed up to: [dim]{backup_dir}[/dim]'
+        res_msg += f'\nBackup of the original files: [dim]{backup_dir}[/dim]'
 
     console.print(Panel.fit(res_msg, border_style='green'))
